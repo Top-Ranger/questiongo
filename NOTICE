@@ -21,6 +21,7 @@ go build -tags="sqlite"
 To build the MySQL / MariaDB backend, you have to use the following build command:
 go build -tags="mysql"
 (Please note that the 'fileappend' datasafe is not safe against data corruption when not shut down properly)
+For file-based storage without CGO and without a database, you can use the 'filesafe' datasafe (no build tag needed, see 'config/datasafe-filesafe' for a sample config). It stores each submission atomically as a single human-readable JSON file, so answers of one submission always stay together and no data gets corrupted on sudden power loss.
 
 A sample configration can be found in the config folder.
 A sample questionnaire (containing all features) can be found at 'data/test'.
