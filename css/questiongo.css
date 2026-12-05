@@ -153,6 +153,6 @@ body {
     box-sizing: border-box;
 }
 
-.range-noanswer:checked ~ .range-slider {
+.range-question:has(.range-noanswer:checked) .range-slider {
     opacity: 0.4;
 }
