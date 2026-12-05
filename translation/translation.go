@@ -64,6 +64,7 @@ type Translation struct {
 	ReloadSurveys               string
 	SurveyReloadSuccessful      string
 	ReloadingDisabled           string
+	RangeNoAnswer               string
 }
 
 const defaultLanguage = "en"

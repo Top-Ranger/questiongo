@@ -152,3 +152,7 @@ body {
     padding-right: 10px;
     box-sizing: border-box;
 }
+
+.range-noanswer:checked ~ .range-slider {
+    opacity: 0.4;
+}
