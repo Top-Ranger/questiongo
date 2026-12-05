@@ -91,7 +91,7 @@ func (fa *fileAppend) SaveData(questionnaireID string, questionID, data []string
 }
 
 func (fa *fileAppend) LoadConfig(data []byte) error {
-	log.Println("fileappend: This datasave does not provide any protection if a write is not completed and therefore the usage is disencurraged. Consider using SQLite or other datasafes.")
+	log.Println("fileappend: WARNING: This datasafe is kept for backwards compatibility only. It does NOT protect against data loss or corruption on sudden power loss or incomplete writes: answers belonging to a single submission may be split across files or truncated. Its usage is strongly discouraged. Consider using the SQLite3 or MySQL datasafe instead.")
 	fa.start.Do(func() {
 		go fa.fileappendWorker()
 		log.Println("FileAppend: starting worker")
