@@ -36,5 +36,6 @@
     "WeekdaySunday": "Sonntag",
     "ReloadSurveys": "Umfragen neu laden",
     "SurveyReloadSuccessful": "Neuladen der Umfragen war erfolgreich.",
-    "ReloadingDisabled": "Das Neuladen von Umfragen ist deaktiviert."
+    "ReloadingDisabled": "Das Neuladen von Umfragen ist deaktiviert.",
+    "RangeNoAnswer": "Keine Angabe (Regler nicht ver\u00e4ndert)"
 }

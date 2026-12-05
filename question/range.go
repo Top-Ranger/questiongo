@@ -27,6 +27,7 @@ import (
 
 	"github.com/Top-Ranger/questiongo/helper"
 	"github.com/Top-Ranger/questiongo/registry"
+	"github.com/Top-Ranger/questiongo/translation"
 )
 
 func init() {
@@ -66,6 +67,11 @@ func FactoryRange(data []byte, id string, language string) (registry.Question, e
 		return nil, fmt.Errorf("range: Unknown format type %s (%s)", r.Format, id)
 	}
 
+	r.Translation, err = translation.GetTranslation(language)
+	if err != nil {
+		return nil, fmt.Errorf("range: Can not get translation for language '%s' (%s)", language, id)
+	}
+
 	return &r, nil
 }
 
@@ -76,12 +82,18 @@ var rangeTemplate = template.Must(template.New("rangeTemplate").Parse(`<label fo
 <div style="float: right;">{{.ScaleEnd}}</div>
 </div>
 {{end}}
+<div>
+<input type="checkbox" class="range-noanswer" id="{{.QID}}_noanswer" name="{{.QID}}_noanswer" value="1">
+<label for="{{.QID}}_noanswer">{{.NoAnswer}}</label>
+<div class="range-slider">
 <input style="width: 100%;" type="range" id="{{.QID}}" name="{{.QID}}" min="{{.Min}}" max="{{.Max}}" step="{{.Step}}" value="{{.Start}}" {{if .ShowValue}}oninput="document.getElementById('{{.QID}}_output').value = this.value;"{{end}}>
 {{if .ShowValue}}
 <div style="text-align: center;">
 <output id="{{.QID}}_output" style="display: inline" for="{{.QID}}">{{.Start}}</output>
 </div>
 {{end}}
+</div>
+</div>
 <br>
 `))
 
@@ -110,6 +122,10 @@ var rangeStatisticsTemplate = template.Must(template.New("rangeStatisticTemplate
 <td>{{.Count}}</td>
 </tr>
 <tr>
+<td class="th-cell">[no answer]</td>
+<td>{{.NoAnswer}}</td>
+</tr>
+<tr>
 <td class="th-cell">[invalid input]</td>
 <td>{{.Invalid}}</td>
 </tr>
@@ -130,6 +146,7 @@ type rangeTemplateStruct struct {
 	ShowScale  bool
 	ScaleStart string
 	ScaleEnd   string
+	NoAnswer   string
 }
 
 type rangeStatisticTemplateStructInner struct {
@@ -144,6 +161,7 @@ type rangeStatisticTemplateStruct struct {
 	Average  float64
 	Count    int
 	Invalid  int
+	NoAnswer int
 	Image    template.HTML
 }
 type rangeStatisticTemplateStructInnerSort []rangeStatisticTemplateStructInner
@@ -172,6 +190,8 @@ type rangeQuestion struct {
 	ScaleStart string
 	ScaleEnd   string
 
+	Translation translation.Translation
+
 	id string
 }
 
@@ -193,6 +213,7 @@ func (r rangeQuestion) GetHTML() template.HTML {
 		ShowScale:  r.ShowScale,
 		ScaleStart: r.ScaleStart,
 		ScaleEnd:   r.ScaleEnd,
+		NoAnswer:   r.Translation.RangeNoAnswer,
 	}
 
 	output := bytes.NewBuffer(make([]byte, 0))
@@ -210,6 +231,11 @@ func (r rangeQuestion) GetStatisticsHeader() []string {
 func (r rangeQuestion) GetStatistics(data []string) [][]string {
 	result := make([][]string, len(data))
 	for i := range data {
+		if data[i] == "" {
+			result[i] = []string{""}
+			continue
+		}
+
 		value, err := strconv.Atoi(data[i])
 
 		if err != nil {
@@ -231,11 +257,16 @@ func (r rangeQuestion) GetStatisticsDisplay(data []string) template.HTML {
 		Average:  0.0,
 		Count:    0,
 		Invalid:  0,
+		NoAnswer: 0,
 	}
 
 	answer := make(map[int]int)
 
 	for i := range data {
+		if data[i] == "" {
+			td.NoAnswer++
+			continue
+		}
 		value, err := strconv.Atoi(data[i])
 		if err != nil {
 			td.Invalid++
@@ -252,12 +283,15 @@ func (r rangeQuestion) GetStatisticsDisplay(data []string) template.HTML {
 
 	sort.Sort(rangeStatisticTemplateStructInnerSort(td.Data))
 
-	v := make([]helper.ChartValue, len(td.Data))
+	v := make([]helper.ChartValue, len(td.Data)+1)
 
 	for i := range td.Data {
 		v[i].Label = strconv.Itoa(td.Data[i].Value)
 		v[i].Value = float64(td.Data[i].Number)
 	}
+
+	v[len(td.Data)].Label = "[no answer]"
+	v[len(td.Data)].Value = float64(td.NoAnswer)
 
 	td.Image = helper.BarChart(v, r.id, string(f.FormatClean([]byte(r.Question))))
 
@@ -271,7 +305,15 @@ func (r rangeQuestion) GetStatisticsDisplay(data []string) template.HTML {
 	return template.HTML(output.Bytes())
 }
 
+func (r rangeQuestion) hasNoAnswer(data map[string][]string) bool {
+	v, ok := data[r.id+"_noanswer"]
+	return ok && len(v) > 0 && v[0] != ""
+}
+
 func (r rangeQuestion) ValidateInput(data map[string][]string) error {
+	if r.hasNoAnswer(data) {
+		return nil
+	}
 	if len(data[r.id]) == 0 || data[r.id][0] == "" {
 		return fmt.Errorf("range (%s): No input found", r.id)
 	}
@@ -297,6 +339,9 @@ func (r rangeQuestion) IgnoreRecord(data map[string][]string) bool {
 }
 
 func (r rangeQuestion) GetDatabaseEntry(data map[string][]string) string {
+	if r.hasNoAnswer(data) {
+		return ""
+	}
 	if len(data[r.id]) >= 1 {
 		return data[r.id][0]
 	}
