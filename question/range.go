@@ -86,7 +86,7 @@ var rangeTemplate = template.Must(template.New("rangeTemplate").Parse(`<label fo
 <input type="checkbox" class="range-noanswer" id="{{.QID}}_noanswer" name="{{.QID}}_noanswer" value="1" checked>
 <label for="{{.QID}}_noanswer">{{.NoAnswer}}</label>
 <div class="range-slider">
-<input style="width: 100%;" type="range" id="{{.QID}}" name="{{.QID}}" min="{{.Min}}" max="{{.Max}}" step="{{.Step}}" value="{{.Start}}" {{if .ShowValue}}oninput="document.getElementById('{{.QID}}_output').value = this.value;"{{end}}>
+<input style="width: 100%;" type="range" id="{{.QID}}" name="{{.QID}}" min="{{.Min}}" max="{{.Max}}" step="{{.Step}}" value="{{.Start}}" oninput="document.getElementById('{{.QID}}_noanswer').checked = false;{{if .ShowValue}}document.getElementById('{{.QID}}_output').value = this.value;{{end}}">
 {{if .ShowValue}}
 <div style="text-align: center;">
 <output id="{{.QID}}_output" style="display: inline" for="{{.QID}}">{{.Start}}</output>
