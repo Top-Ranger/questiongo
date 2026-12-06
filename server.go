@@ -224,7 +224,6 @@ func initialiseServer() error {
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/answer.html"}, ""), answerHandle)
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/results.html"}, ""), resultsHandle)
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/reload.html"}, ""), reloadHandle)
-	http.HandleFunc(strings.Join([]string{config.ServerPath, "/results.zip"}, ""), func(w http.ResponseWriter, r *http.Request) { resultDownloadHandle(w, r, "zip") })
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/results.csv"}, ""), func(w http.ResponseWriter, r *http.Request) { resultDownloadHandle(w, r, "csv") })
 	http.HandleFunc("/", questionnaireHandle)
 
@@ -489,8 +488,6 @@ func resultDownloadHandle(rw http.ResponseWriter, r *http.Request, filetype stri
 	switch filetype {
 	case "csv":
 		err = q.WriteCSV(rw)
-	case "zip":
-		err = q.WriteZip(rw)
 	default:
 		rw.WriteHeader(http.StatusInternalServerError)
 		rw.Write([]byte(fmt.Sprintf("Unknown filetype %s", filetype)))
