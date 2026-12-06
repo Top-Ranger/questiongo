@@ -58,7 +58,7 @@ var cssTemplates *template.Template
 var robottxt = []byte(`User-agent: *
 Disallow: /`)
 
-const maxRequestBodySize = 1 << 20
+const maxRequestBodySize = 5 << 20
 
 func init() {
 	var err error
