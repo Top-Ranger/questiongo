@@ -287,6 +287,11 @@ func questionnaireHandle(rw http.ResponseWriter, r *http.Request) {
 }
 
 func answerHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)
 	query := r.URL.Query()
 	id := query.Get("id")
@@ -315,7 +320,7 @@ func answerHandle(rw http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		_, validationError := err.(ErrValidation)
 		if validationError {
-			log.Printf("server: received bad request (%s)", err.Error())
+			log.Printf("server: received bad request for questionnaire %s (input validation failed)", id)
 			rw.WriteHeader(http.StatusBadRequest)
 			translationStruct, err := translation.GetTranslation(q.Language)
 			if err != nil {
@@ -418,6 +423,11 @@ func resultsHandle(rw http.ResponseWriter, r *http.Request) {
 }
 
 func resultDownloadHandle(rw http.ResponseWriter, r *http.Request, filetype string) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 
 	r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)

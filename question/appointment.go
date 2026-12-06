@@ -438,7 +438,7 @@ func (a appointment) GetStatistics(data []string) [][]string {
 		var results map[string]string
 		err := json.Unmarshal([]byte(data[i]), &results)
 		if err != nil {
-			log.Printf("appointment: Error unmarshalling %d - %s - %s", i, data[i], err.Error())
+			log.Printf("appointment: Error unmarshalling entry %d - %s", i, err.Error())
 			result[i] = s
 			continue
 		}
@@ -470,7 +470,7 @@ func (a appointment) GetStatisticsDisplay(data []string) template.HTML {
 		var results map[string]string
 		err := json.Unmarshal([]byte(data[d]), &results)
 		if err != nil {
-			log.Printf("appointment: Error unmarshalling %d - %s - %s", d, data[d], err.Error())
+			log.Printf("appointment: Error unmarshalling entry %d - %s", d, err.Error())
 			continue
 		}
 
