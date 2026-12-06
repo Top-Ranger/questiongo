@@ -17,7 +17,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
@@ -208,54 +207,6 @@ func (q Questionnaire) GetResults() ([]template.HTML, error) {
 	}
 
 	return result, nil
-}
-
-// WriteZip writes a zip file containing one result file per question to the writer.
-func (q Questionnaire) WriteZip(w io.Writer) error {
-	safe, ok := registry.GetDataSafe(config.DataSafe)
-	if !ok {
-		return fmt.Errorf("can not get datasafe %s", config.DataSafe)
-	}
-
-	ids := make([]string, len(q.allQuestions))
-	for i := range q.allQuestions {
-		ids[i] = q.allQuestions[i].GetID()
-	}
-
-	data, err := safe.GetData(q.id, ids)
-	if err != nil {
-		return err
-	}
-	if len(data) != len(ids) {
-		return fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
-	}
-
-	result := zip.NewWriter(w)
-
-	for i := range q.allQuestions {
-		f, err := result.Create(strings.Join([]string{q.allQuestions[i].GetID(), "csv"}, "."))
-		if err != nil {
-			return err
-		}
-		csv := csv.NewWriter(f)
-
-		err = csv.Write(q.allQuestions[i].GetStatisticsHeader())
-		if err != nil {
-			return err
-		}
-
-		if err != nil {
-			return err
-		}
-
-		r := q.allQuestions[i].GetStatistics(data[i])
-		err = csv.WriteAll(r)
-		if err != nil {
-			return csv.Error()
-		}
-	}
-
-	return result.Close()
 }
 
 // WriteCSV writes a single csv file containing the current combined results of all questions.
