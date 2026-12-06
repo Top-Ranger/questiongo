@@ -88,7 +88,7 @@ func processSplittedHeader(split []string) net.IP {
 				// Invalid entry - something is wrong, stop processing
 				return nil
 			}
-			ip := net.ParseIP(strings.SplitN(ipPart, "%", 1)[0])
+			ip = net.ParseIP(strings.SplitN(ipPart, "%", 1)[0])
 			if ip == nil {
 				// Invalid entry - something is wrong, stop processing
 				return nil

@@ -251,7 +251,7 @@ func (sc singleChoiceOptionalText) GetStatisticsDisplay(data []string) template.
 		var r singleChoiceOptionalTextResult
 		err := json.Unmarshal([]byte(data[d]), &r)
 		if err != nil {
-			log.Printf("singlechoiceoptionaltext: Can not parse '%s':  %s (%s)", data[d], err.Error(), sc.id)
+			log.Printf("singlechoiceoptionaltext: Can not parse entry %d (%s): %s", d, sc.id, err.Error())
 			continue
 		}
 		if r.TextShown {

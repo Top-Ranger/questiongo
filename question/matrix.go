@@ -251,7 +251,6 @@ func (m matrix) GetStatisticsDisplay(data []string) template.HTML {
 			continue
 		}
 		if len(rarray) != len(m.Questions) {
-			fmt.Println(99999)
 			continue
 		}
 		count++
