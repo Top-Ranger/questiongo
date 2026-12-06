@@ -269,7 +269,9 @@ func (sc singleChoiceOptionalText) GetStatisticsDisplay(data []string) template.
 		}
 	}
 
-	td.PercentShown = 100 * len(td.TextData) / len(data)
+	if len(data) > 0 {
+		td.PercentShown = 100 * len(td.TextData) / len(data)
+	}
 
 	v := make([]helper.ChartValue, len(sc.Answers)+1)
 	for i := range sc.Answers {
