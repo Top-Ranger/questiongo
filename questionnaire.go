@@ -194,11 +194,11 @@ func (q Questionnaire) GetResults() ([]template.HTML, error) {
 	}
 
 	data, err := safe.GetData(q.id, ids)
-	if len(data) != len(ids) {
-		return nil, fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
-	}
 	if err != nil {
 		return nil, err
+	}
+	if len(data) != len(ids) {
+		return nil, fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
 	}
 
 	result := make([]template.HTML, 0, len(q.allQuestions))
@@ -223,11 +223,11 @@ func (q Questionnaire) WriteZip(w io.Writer) error {
 	}
 
 	data, err := safe.GetData(q.id, ids)
-	if len(data) != len(ids) {
-		return fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
-	}
 	if err != nil {
 		return err
+	}
+	if len(data) != len(ids) {
+		return fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
 	}
 
 	result := zip.NewWriter(w)
@@ -271,11 +271,11 @@ func (q Questionnaire) WriteCSV(w io.Writer) error {
 	}
 
 	data, err := safe.GetData(q.id, ids)
-	if len(data) != len(ids) {
-		return fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
-	}
 	if err != nil {
 		return err
+	}
+	if len(data) != len(ids) {
+		return fmt.Errorf("datasafe returned %d question data, expected was %d", len(data), len(ids))
 	}
 
 	csv := csv.NewWriter(w)
@@ -340,7 +340,10 @@ func (q Questionnaire) SaveData(r *http.Request) error {
 	if !ok {
 		return fmt.Errorf("can not get datasafe %s", config.DataSafe)
 	}
-	r.ParseForm()
+	err := r.ParseForm()
+	if err != nil {
+		return ErrValidation(fmt.Errorf("save data: can not parse form (%s): %s", q.id, err.Error()))
+	}
 	for k := range r.Form {
 		split := strings.Split(k, "_")
 		if len(split) == 0 {
@@ -399,7 +402,7 @@ func (q Questionnaire) SaveData(r *http.Request) error {
 		data[i] = q.allQuestions[i].GetDatabaseEntry(m)
 	}
 
-	err := safe.SaveData(q.id, questionID, data)
+	err = safe.SaveData(q.id, questionID, data)
 	if err != nil {
 		log.Printf("save data: Can not save questionnaire data for '%s': %s", q.id, err.Error())
 	}

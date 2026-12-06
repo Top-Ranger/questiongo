@@ -58,6 +58,8 @@ var cssTemplates *template.Template
 var robottxt = []byte(`User-agent: *
 Disallow: /`)
 
+const maxRequestBodySize = 1 << 20
+
 func init() {
 	var err error
 
@@ -99,7 +101,13 @@ func initialiseServer() error {
 	if serverStarted {
 		return nil
 	}
-	server = http.Server{Addr: config.Address}
+	server = http.Server{
+		Addr:              config.Address,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 
 	// Do setup
 	rootPath = strings.Join([]string{config.ServerPath, "/"}, "")
@@ -280,6 +288,7 @@ func questionnaireHandle(rw http.ResponseWriter, r *http.Request) {
 }
 
 func answerHandle(rw http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)
 	query := r.URL.Query()
 	id := query.Get("id")
 	questionnairesLock.RLock()
@@ -289,6 +298,17 @@ func answerHandle(rw http.ResponseWriter, r *http.Request) {
 		rw.WriteHeader(http.StatusNotFound)
 		translationStruct := translation.GetDefaultTranslation()
 		t := errorTemplateStruct{template.HTML(fmt.Sprintf("<h1>%s</h1>", translationStruct.CanNotFindQuestionnaire)), translationStruct, config.ServerPath}
+		errorTemplate.Execute(rw, t)
+		return
+	}
+	if !q.Open {
+		rw.WriteHeader(http.StatusForbidden)
+		translationStruct, err := translation.GetTranslation(q.Language)
+		if err != nil {
+			log.Printf("server: error while getting translation (%s) for questionnaire %s: %s", q.Language, id, err.Error())
+			translationStruct = translation.GetDefaultTranslation()
+		}
+		t := errorTemplateStruct{helper.SanitiseString(fmt.Sprintf(translationStruct.QuestionnaireClosed, q.Contact)), translationStruct, config.ServerPath}
 		errorTemplate.Execute(rw, t)
 		return
 	}
@@ -306,8 +326,9 @@ func answerHandle(rw http.ResponseWriter, r *http.Request) {
 			textTemplate.Execute(rw, textTemplateStruct{template.HTML(translationStruct.ErrorAnswer), translationStruct, config.ServerPath})
 			return
 		}
+		log.Printf("server: error while saving data for questionnaire %s: %s", id, err.Error())
 		rw.WriteHeader(http.StatusInternalServerError)
-		rw.Write([]byte(err.Error()))
+		rw.Write([]byte("Internal Server Error"))
 		return
 	}
 	http.Redirect(rw, r, fmt.Sprintf("%s/%s?end=1", config.ServerPath, id), http.StatusSeeOther)
@@ -317,10 +338,12 @@ func resultsHandle(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	translationStruct := translation.GetDefaultTranslation()
 	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)
 		err := r.ParseForm()
 		if err != nil {
+			log.Printf("server: error parsing form for results: %s", err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(err.Error()))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 
@@ -340,8 +363,9 @@ func resultsHandle(rw http.ResponseWriter, r *http.Request) {
 
 		ok, err = registry.ComparePasswords(q.PasswordMethod, pw, q.Password)
 		if err != nil {
+			log.Printf("server: error comparing passwords for questionnaire %s: %s", key, err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(err.Error()))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 		if !ok {
@@ -354,22 +378,25 @@ func resultsHandle(rw http.ResponseWriter, r *http.Request) {
 
 		results, err := q.GetResults()
 		if err != nil {
+			log.Printf("server: error getting results for questionnaire %s: %s", key, err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(err.Error()))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 
 		a, err := auth.GetStringsTimed(time.Now(), key)
 		if err != nil {
+			log.Printf("server: error generating auth token for questionnaire %s: %s", key, err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(err.Error()))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 
 		translationStruct, err = translation.GetTranslation(q.Language)
 		if err != nil {
+			log.Printf("server: error while getting translation (%s) for questionnaire %s: %s", q.Language, key, err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(fmt.Sprintf("can not get translation for language '%s'", q.Language)))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 
@@ -394,10 +421,12 @@ func resultsHandle(rw http.ResponseWriter, r *http.Request) {
 func resultDownloadHandle(rw http.ResponseWriter, r *http.Request, filetype string) {
 	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 
+	r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)
 	err := r.ParseForm()
 	if err != nil {
+		log.Printf("server: error parsing form for result download: %s", err.Error())
 		rw.WriteHeader(http.StatusInternalServerError)
-		rw.Write([]byte(err.Error()))
+		rw.Write([]byte("Internal Server Error"))
 		return
 	}
 	key := r.Form.Get("key")
@@ -438,8 +467,9 @@ func resultDownloadHandle(rw http.ResponseWriter, r *http.Request, filetype stri
 	if pw != "" {
 		ok, err = registry.ComparePasswords(q.PasswordMethod, pw, q.Password)
 		if err != nil {
+			log.Printf("server: error comparing passwords for questionnaire %s: %s", key, err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(err.Error()))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 		if !ok {
@@ -490,10 +520,12 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 		return
 	case http.MethodPost:
 
+		r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)
 		err := r.ParseForm()
 		if err != nil {
+			log.Printf("server: error parsing form for reload: %s", err.Error())
 			rw.WriteHeader(http.StatusInternalServerError)
-			rw.Write([]byte(err.Error()))
+			rw.Write([]byte("Internal Server Error"))
 			return
 		}
 
@@ -514,8 +546,9 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 		for i := range config.ReloadPasswords {
 			validRequest, err = registry.ComparePasswords(config.ReloadPasswordsMethod, pw, config.ReloadPasswords[i])
 			if err != nil {
+				log.Printf("server: error comparing reload password: %s", err.Error())
 				rw.WriteHeader(http.StatusInternalServerError)
-				rw.Write([]byte(err.Error()))
+				rw.Write([]byte("Internal Server Error"))
 				return
 			}
 			if validRequest {
