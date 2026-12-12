@@ -34,6 +34,16 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("date", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Required", Label: "Required", Type: "bool"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryDate is the factory for date questions.

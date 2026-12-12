@@ -34,6 +34,25 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("number", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Required", Label: "Required", Type: "bool"},
+			{Name: "HasMinMax", Label: "Has min/max", Type: "bool"},
+			{Name: "Min", Label: "Minimum", Type: "number"},
+			{Name: "Max", Label: "Maximum", Type: "number"},
+			{Name: "HasStep", Label: "Has step", Type: "bool"},
+			{Name: "Step", Label: "Step", Type: "number"},
+			{Name: "IgoreRecordIfLargerThan", Label: "Ignore record if larger than", Type: "bool"},
+			{Name: "IgoreRecordUpperBound", Label: "Upper bound", Type: "number"},
+			{Name: "IgoreRecordIfLowerThan", Label: "Ignore record if lower than", Type: "bool"},
+			{Name: "IgoreRecordLowerBound", Label: "Lower bound", Type: "number"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryNumber is the factory for number questions.

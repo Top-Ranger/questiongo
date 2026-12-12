@@ -32,6 +32,15 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("display random group", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Text", Label: "Groups (id, text)", Type: "pairlist", Required: true},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryDisplayRandomGroup is the factory for random group seperation by showing different displays.

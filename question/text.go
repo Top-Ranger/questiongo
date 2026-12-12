@@ -30,6 +30,17 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("text", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Lines", Label: "Lines", Type: "number", Required: true},
+			{Name: "Required", Label: "Required", Type: "bool"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryText is the factory for text questions.

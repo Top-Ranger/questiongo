@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2024 Marcus Soll
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	  http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	_ "github.com/Top-Ranger/questiongo/datasafe"
+	_ "github.com/Top-Ranger/questiongo/format"
+	_ "github.com/Top-Ranger/questiongo/passwordmethods"
+	_ "github.com/Top-Ranger/questiongo/question"
+	"github.com/Top-Ranger/questiongo/translation"
+)
+
+func setupEditorTest(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		// committed surveys are read-only by design; restore writability for TempDir cleanup
+		filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+			if err == nil {
+				os.Chmod(p, info.Mode().Perm()|0222)
+			}
+			return nil
+		})
+	})
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// pre-existing ownerless survey (copy whole directory)
+	if err := copyDir("data/test", filepath.Join(dir, "data", "test")); err != nil {
+		t.Fatal(err)
+	}
+
+	config = Config{
+		Language:              "en",
+		DataFolder:            filepath.Join(dir, "data"),
+		DataSafe:              "fileappend",
+		DataSafeConfig:        filepath.Join(dir, "datasafe"),
+		ServerPath:            "",
+		EditorPasswordsMethod: "plain",
+		EditorPasswords:       []string{"alice:secretpw", "bob:bobpw"},
+		EditorAdmin:           "alice",
+		LogFailedLogin:        true,
+	}
+	if err := translation.SetDefaultTranslation("en"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config.DataSafeConfig, []byte(filepath.Join(dir, "results")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadQuestionnaires(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func goodBundle() map[string]string {
+	return map[string]string{
+		"questionnaire.json": `{
+    "Password": "res", "PasswordMethod": "plain", "Open": true, "Language": "en",
+    "Start": "start.txt", "StartFormat": "plain", "End": "end.txt", "EndFormat": "plain",
+    "Contact": "test@example.org", "RandomOrderPages": false,
+    "DoNotRandomiseFirstNPages": 0, "DoNotRandomiseLastNPages": 0,
+    "ShowProgress": true, "AllowBack": true,
+    "Pages": [{"RandomOrderQuestions": false, "Questions": [["sc1", "single choice", "sc1.json"]]}]
+}`,
+		"start.txt": "hello",
+		"end.txt":   "bye",
+		"sc1.json":  `{"Random": false, "Required": true, "Format": "plain", "Question": "Pick one", "Answers": [["a", "A"], ["b", "B"]]}`,
+	}
+}
+
+func postJSON(t *testing.T, handler http.HandlerFunc, body interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler(w, r)
+	return w
+}
+
+func postForm(t *testing.T, handler http.HandlerFunc, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	handler(w, r)
+	return w
+}
+
+func decodeResp(t *testing.T, w *httptest.ResponseRecorder) editorJSONResponse {
+	t.Helper()
+	var resp editorJSONResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("can not decode response %q: %s", w.Body.String(), err)
+	}
+	return resp
+}
+
+func TestEditorFlow(t *testing.T) {
+	dir := setupEditorTest(t)
+
+	// editor page renders
+	w := httptest.NewRecorder()
+	editorHandle(w, httptest.NewRequest(http.MethodGet, "/editor.html", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "flex-item") {
+		t.Fatalf("editor.html did not render: %d", w.Code)
+	}
+
+	// questiontypes endpoint
+	w = httptest.NewRecorder()
+	editorQuestionTypesHandle(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	resp := decodeResp(t, w)
+	if !resp.OK || resp.Types == nil {
+		t.Fatalf("questiontypes failed: %+v", resp)
+	}
+
+	// validate: bad bundle
+	bad := goodBundle()
+	bad["questionnaire.json"] = strings.Replace(bad["questionnaire.json"], `"single choice"`, `"no such type"`, 1)
+	w = postJSON(t, editorValidateHandle, editorCommitRequest{Files: bad})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bad bundle, got %d", w.Code)
+	}
+
+	// validate: good bundle
+	w = postJSON(t, editorValidateHandle, editorCommitRequest{Files: goodBundle()})
+	if resp := decodeResp(t, w); !resp.OK {
+		t.Fatalf("good bundle should validate: %+v", resp)
+	}
+
+	// commit: wrong password
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{Password: "wrong", Slug: "mysurvey", Files: goodBundle()})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong pw, got %d", w.Code)
+	}
+
+	// commit: bad slug
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{Password: "secretpw", Slug: "Bad Slug!", Files: goodBundle()})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bad slug, got %d", w.Code)
+	}
+
+	// commit: correct
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{Password: "secretpw", Slug: "mysurvey", Files: goodBundle()})
+	resp = decodeResp(t, w)
+	if !resp.OK || resp.Key == "" {
+		t.Fatalf("commit failed: %+v", resp)
+	}
+	key := resp.Key
+
+	// files on disk: dir 0555, questionnaire.json 0644, others 0444, .owner = alice
+	fi, err := os.Stat(filepath.Join(dir, "data", key))
+	if err != nil || fi.Mode().Perm() != 0555 {
+		t.Fatalf("dir mode wrong: %v %v", fi.Mode(), err)
+	}
+	fi, _ = os.Stat(filepath.Join(dir, "data", key, "questionnaire.json"))
+	if fi.Mode().Perm() != 0644 {
+		t.Fatalf("questionnaire.json should be 0644, is %v", fi.Mode().Perm())
+	}
+	fi, _ = os.Stat(filepath.Join(dir, "data", key, "sc1.json"))
+	if fi.Mode().Perm() != 0444 {
+		t.Fatalf("sc1.json should be 0444, is %v", fi.Mode().Perm())
+	}
+	owner, _ := os.ReadFile(filepath.Join(dir, "data", key, ".owner"))
+	if strings.TrimSpace(string(owner)) != "alice" {
+		t.Fatalf("owner should be alice, is %q", owner)
+	}
+
+	// committed list: alice sees own key + ownerless test (admin), bob sees only his (none)
+	w = postForm(t, editorCommittedHandle, url.Values{"pw": {"secretpw"}})
+	resp = decodeResp(t, w)
+	if !contains(resp.Keys, key) || !contains(resp.Keys, "test") {
+		t.Fatalf("alice should see %s and test, got %v", key, resp.Keys)
+	}
+	w = postForm(t, editorCommittedHandle, url.Values{"pw": {"bobpw"}})
+	resp = decodeResp(t, w)
+	if contains(resp.Keys, key) || contains(resp.Keys, "test") {
+		t.Fatalf("bob must not see alice's or ownerless surveys, got %v", resp.Keys)
+	}
+
+	// load: bob forbidden for alice's survey
+	w = postForm(t, editorLoadHandle, url.Values{"pw": {"bobpw"}, "id": {key}})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for bob loading alice's survey, got %d", w.Code)
+	}
+	w = postForm(t, editorLoadHandle, url.Values{"pw": {"secretpw"}, "id": {key}})
+	if resp := decodeResp(t, w); !resp.OK || resp.Bundle == nil || len(resp.Bundle.Files) != 4 {
+		t.Fatalf("load failed: %+v", resp)
+	}
+
+	// setmeta: change Open and Password
+	w = postForm(t, editorSetmetaHandle, url.Values{"pw": {"secretpw"}, "id": {key}, "open": {"false"}, "Password": {"newres"}})
+	if resp := decodeResp(t, w); !resp.OK {
+		t.Fatalf("setmeta failed: %+v", resp)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "data", key, "questionnaire.json"))
+	var doc map[string]interface{}
+	json.Unmarshal(b, &doc)
+	if doc["Open"] != false || doc["Password"] != "newres" {
+		t.Fatalf("setmeta not applied: %v", doc)
+	}
+	if doc["Language"] != "en" {
+		t.Fatalf("language must be untouched: %v", doc["Language"])
+	}
+
+	// setmeta: unknown password method rejected, file unmodified
+	w = postForm(t, editorSetmetaHandle, url.Values{"pw": {"secretpw"}, "id": {key}, "PasswordMethod": {"nope"}})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown password method, got %d", w.Code)
+	}
+	b2, _ := os.ReadFile(filepath.Join(dir, "data", key, "questionnaire.json"))
+	if string(b) != string(b2) {
+		t.Fatal("file must be unmodified after failed setmeta")
+	}
+
+	// setmeta: bob forbidden
+	w = postForm(t, editorSetmetaHandle, url.Values{"pw": {"bobpw"}, "id": {key}, "open": {"true"}})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for bob setmeta, got %d", w.Code)
+	}
+
+	// download as zip, then upload roundtrip
+	w = postForm(t, editorDownloadHandle, url.Values{"pw": {"secretpw"}, "id": {key}})
+	if w.Code != http.StatusOK || w.Body.Len() == 0 {
+		t.Fatalf("download failed: %d", w.Code)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatalf("download is not a zip: %s", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	if !names["questionnaire.json"] || names[".owner"] {
+		t.Fatalf("zip contents wrong: %v", names)
+	}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("zip", key+".zip")
+	fw.Write(w.Body.Bytes())
+	mw.Close()
+	r := httptest.NewRequest(http.MethodPost, "/", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	wr := httptest.NewRecorder()
+	editorUploadHandle(wr, r)
+	if resp := decodeResp(t, wr); !resp.OK || resp.Bundle == nil {
+		t.Fatalf("upload roundtrip failed: %+v", resp)
+	}
+
+	// upload: zip-slip attempt
+	evil := new(bytes.Buffer)
+	zw := zip.NewWriter(evil)
+	f, _ := zw.Create("../evil.txt")
+	f.Write([]byte("x"))
+	zw.Close()
+	buf.Reset()
+	mw = multipart.NewWriter(&buf)
+	fw, _ = mw.CreateFormFile("zip", "evil.zip")
+	fw.Write(evil.Bytes())
+	mw.Close()
+	r = httptest.NewRequest(http.MethodPost, "/", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	wr = httptest.NewRecorder()
+	editorUploadHandle(wr, r)
+	if wr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for zip-slip, got %d", wr.Code)
+	}
+
+	// survey is served
+	questionnairesLock.RLock()
+	_, ok := questionnaires[key]
+	questionnairesLock.RUnlock()
+	if !ok {
+		t.Fatal("committed survey not loaded")
+	}
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+var _ = io.Discard

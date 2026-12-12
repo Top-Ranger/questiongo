@@ -42,6 +42,22 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("appointment", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Text", Label: "Text", Type: "textarea", Required: true},
+			{Name: "NameRequired", Label: "Name required", Type: "bool"},
+			{Name: "DisallowVotesInPast", Label: "Disallow votes in the past", Type: "bool"},
+			{Name: "FirstDate", Label: "First date", Type: "text"},
+			{Name: "LastDate", Label: "Last date", Type: "text"},
+			{Name: "Days", Label: "Allowed weekdays", Type: "stringlist"},
+			{Name: "Time", Label: "Times", Type: "stringlist"},
+			{Name: "ExceptDays", Label: "Excepted dates", Type: "stringlist"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 type appointmentSort [][]int

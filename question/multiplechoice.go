@@ -33,6 +33,17 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("multiple choice", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Random", Label: "Random order of answers", Type: "bool"},
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Answers", Label: "Answers (id, text)", Type: "pairlist", Required: true},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryMultipleChoice is the factory for multiple choice questions.

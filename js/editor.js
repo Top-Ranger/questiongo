@@ -1,0 +1,659 @@
+/* QuestionGo! questionnaire editor - vanilla JS, no dependencies */
+"use strict";
+
+var SERVER_PATH = "";
+var typeSchemas = {};
+var formats = [];
+var pwMethods = [];
+var languages = [];
+var currentDraft = null;
+var saveTimer = null;
+
+function api(path, opts) {
+  opts = opts || {};
+  opts.headers = opts.headers || {};
+  return fetch(SERVER_PATH + path, opts).then(function (r) {
+    var ct = r.headers.get("Content-Type") || "";
+    if (ct.indexOf("application/json") >= 0) {
+      return r.json().then(function (j) { j._status = r.status; return j; });
+    }
+    return r.blob().then(function (b) { return { _status: r.status, _blob: b }; });
+  });
+}
+
+function formPost(path, fields) {
+  var body = new URLSearchParams();
+  for (var k in fields) { body.append(k, fields[k]); }
+  return api(path, { method: "POST", body: body });
+}
+
+function setStatus(id, msg) {
+  document.getElementById(id).textContent = msg || "";
+}
+
+/* ---------- localStorage drafts ---------- */
+
+function draftIndex() {
+  try { return JSON.parse(localStorage.getItem("questiongo.editor.index") || "[]"); } catch (e) { return []; }
+}
+
+function saveDraftIndex(idx) {
+  localStorage.setItem("questiongo.editor.index", JSON.stringify(idx));
+}
+
+function saveDraft() {
+  if (!currentDraft) { return; }
+  localStorage.setItem("questiongo.editor.draft." + currentDraft.slug, JSON.stringify(currentDraft));
+  var idx = draftIndex();
+  if (idx.indexOf(currentDraft.slug) < 0) { idx.push(currentDraft.slug); saveDraftIndex(idx); }
+  renderDraftList();
+}
+
+function scheduleSave() {
+  if (saveTimer) { clearTimeout(saveTimer); }
+  saveTimer = setTimeout(saveDraft, 500);
+}
+
+function loadDraft(slug) {
+  var raw = localStorage.getItem("questiongo.editor.draft." + slug);
+  if (!raw) { return null; }
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+function deleteDraft(slug) {
+  localStorage.removeItem("questiongo.editor.draft." + slug);
+  var idx = draftIndex().filter(function (s) { return s !== slug; });
+  saveDraftIndex(idx);
+  renderDraftList();
+}
+
+function renderDraftList() {
+  var div = document.getElementById("draft-list");
+  div.innerHTML = "";
+  var idx = draftIndex();
+  if (idx.length === 0) {
+    div.textContent = "No local drafts.";
+    return;
+  }
+  var ul = document.createElement("ul");
+  idx.forEach(function (slug) {
+    var li = document.createElement("li");
+    var b = document.createElement("input");
+    b.type = "button";
+    b.value = "Open " + slug;
+    b.onclick = function () { openDraft(slug); };
+    var d = document.createElement("input");
+    d.type = "button";
+    d.value = "Delete";
+    d.onclick = function () { deleteDraft(slug); };
+    li.appendChild(b);
+    li.appendChild(document.createTextNode(" "));
+    li.appendChild(d);
+    ul.appendChild(li);
+  });
+  div.appendChild(ul);
+}
+
+/* ---------- draft model <-> bundle ---------- */
+
+function newDraft(slug) {
+  return {
+    slug: slug,
+    meta: {
+      Language: languages[0] || "", Contact: "", Open: true,
+      Password: "", PasswordMethod: pwMethods[0] || "plain",
+      StartFormat: formats[0] || "markdown", EndFormat: formats[0] || "markdown",
+      startText: "", endText: "",
+      ShowProgress: true, AllowBack: true,
+      RandomOrderPages: false, DoNotRandomiseFirstNPages: 0, DoNotRandomiseLastNPages: 0
+    },
+    pages: []
+  };
+}
+
+function draftToBundle(d) {
+  var q = {
+    Password: d.meta.Password,
+    PasswordMethod: d.meta.PasswordMethod,
+    Open: d.meta.Open,
+    Language: d.meta.Language,
+    Start: "start.txt",
+    StartFormat: d.meta.StartFormat,
+    End: "end.txt",
+    EndFormat: d.meta.EndFormat,
+    Contact: d.meta.Contact,
+    RandomOrderPages: d.meta.RandomOrderPages,
+    DoNotRandomiseFirstNPages: d.meta.DoNotRandomiseFirstNPages,
+    DoNotRandomiseLastNPages: d.meta.DoNotRandomiseLastNPages,
+    ShowProgress: d.meta.ShowProgress,
+    AllowBack: d.meta.AllowBack,
+    Pages: []
+  };
+  d.pages.forEach(function (p) {
+    var qs = [];
+    p.questions.forEach(function (question) {
+      qs.push([question.id, question.type, question.id + ".json"]);
+    });
+    q.Pages.push({ RandomOrderQuestions: p.random, Questions: qs });
+  });
+  var files = {
+    "questionnaire.json": JSON.stringify(q, null, 4),
+    "start.txt": d.meta.startText,
+    "end.txt": d.meta.endText
+  };
+  d.pages.forEach(function (p) {
+    p.questions.forEach(function (question) {
+      files[question.id + ".json"] = JSON.stringify(question.data, null, 4);
+    });
+  });
+  return { files: files };
+}
+
+function bundleToDraft(slug, bundle) {
+  var q = JSON.parse(bundle.files["questionnaire.json"]);
+  var d = newDraft(slug);
+  d.meta.Language = q.Language || "";
+  d.meta.Contact = q.Contact || "";
+  d.meta.Open = !!q.Open;
+  d.meta.Password = q.Password || "";
+  d.meta.PasswordMethod = q.PasswordMethod || "";
+  d.meta.StartFormat = q.StartFormat || d.meta.StartFormat;
+  d.meta.EndFormat = q.EndFormat || d.meta.EndFormat;
+  d.meta.startText = bundle.files[q.Start] || "";
+  d.meta.endText = bundle.files[q.End] || "";
+  d.meta.ShowProgress = !!q.ShowProgress;
+  d.meta.AllowBack = !!q.AllowBack;
+  d.meta.RandomOrderPages = !!q.RandomOrderPages;
+  d.meta.DoNotRandomiseFirstNPages = q.DoNotRandomiseFirstNPages || 0;
+  d.meta.DoNotRandomiseLastNPages = q.DoNotRandomiseLastNPages || 0;
+  d.pages = [];
+  (q.Pages || []).forEach(function (p) {
+    var page = { random: !!p.RandomOrderQuestions, questions: [] };
+    (p.Questions || []).forEach(function (entry) {
+      var data = {};
+      try { data = JSON.parse(bundle.files[entry[2]] || "{}"); } catch (e) { /* keep empty */ }
+      page.questions.push({ id: entry[0], type: entry[1], data: data });
+    });
+    d.pages.push(page);
+  });
+  return d;
+}
+
+/* ---------- rendering ---------- */
+
+function el(tag, attrs, children) {
+  var e = document.createElement(tag);
+  if (attrs) {
+    for (var k in attrs) {
+      if (k === "text") { e.textContent = attrs[k]; }
+      else { e.setAttribute(k, attrs[k]); }
+    }
+  }
+  (children || []).forEach(function (c) { e.appendChild(c); });
+  return e;
+}
+
+function fieldInput(field, value, onChange) {
+  var input;
+  switch (field.type) {
+    case "bool":
+      input = el("input", { type: "checkbox" });
+      input.checked = !!value;
+      input.onchange = function () { onChange(input.checked); };
+      return input;
+    case "number":
+      input = el("input", { type: "number" });
+      input.value = value !== undefined && value !== null ? value : 0;
+      input.oninput = function () { onChange(parseInt(input.value, 10) || 0); };
+      return input;
+    case "textarea":
+      input = el("textarea", { rows: "3" });
+      input.value = value || "";
+      input.oninput = function () { onChange(input.value); };
+      return input;
+    case "format":
+      input = el("select");
+      formats.forEach(function (f) {
+        var o = el("option", { value: f, text: f });
+        if (f === value) { o.selected = true; }
+        input.appendChild(o);
+      });
+      input.onchange = function () { onChange(input.value); };
+      return input;
+    case "stringlist":
+      input = el("textarea", { rows: "3" });
+      input.value = (value || []).join("\n");
+      input.oninput = function () {
+        onChange(input.value.split("\n").map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; }));
+      };
+      return input;
+    case "pairlist":
+      input = el("textarea", { rows: "4" });
+      input.value = (value || []).map(function (p) { return p[0] + " | " + (p[1] || ""); }).join("\n");
+      input.oninput = function () {
+        onChange(input.value.split("\n").filter(function (s) { return s.trim().length > 0; }).map(function (line) {
+          var parts = line.split("|");
+          return [ (parts[0] || "").trim(), (parts.slice(1).join("|")).trim() ];
+        }));
+      };
+      return input;
+    default:
+      input = el("input", { type: "text" });
+      input.value = value || "";
+      input.oninput = function () { onChange(input.value); };
+      return input;
+  }
+}
+
+function renderQuestion(page, q, container) {
+  container.innerHTML = "";
+  var head = el("div", {});
+  head.appendChild(el("label", { text: "ID: " }));
+  var idInput = el("input", { type: "text", value: q.id, pattern: "[A-Za-z0-9-]+", style: "width:10em" });
+  idInput.oninput = function () { q.id = idInput.value.trim(); scheduleSave(); };
+  head.appendChild(idInput);
+  head.appendChild(document.createTextNode(" "));
+  head.appendChild(el("label", { text: "Type: " }));
+  var typeSelect = el("select");
+  Object.keys(typeSchemas).forEach(function (t) {
+    var o = el("option", { value: t, text: t });
+    if (t === q.type) { o.selected = true; }
+    typeSelect.appendChild(o);
+  });
+  typeSelect.onchange = function () {
+    q.type = typeSelect.value;
+    q.data = {};
+    scheduleSave();
+    renderQuestion(page, q, container);
+  };
+  head.appendChild(typeSelect);
+  var rm = el("input", { type: "button", value: "Remove" });
+  rm.onclick = function () {
+    page.questions = page.questions.filter(function (x) { return x !== q; });
+    scheduleSave();
+    renderPages();
+  };
+  head.appendChild(rm);
+  container.appendChild(head);
+
+  var schema = typeSchemas[q.type];
+  if (!schema) { return; }
+  schema.fields.forEach(function (f) {
+    var row = el("p");
+    row.appendChild(el("label", { text: f.label + ": " }));
+    row.appendChild(fieldInput(f, q.data[f.name], function (v) {
+      q.data[f.name] = v;
+      scheduleSave();
+    }));
+    container.appendChild(row);
+  });
+}
+
+function renderPages() {
+  var div = document.getElementById("pages");
+  div.innerHTML = "";
+  if (!currentDraft) { return; }
+  currentDraft.pages.forEach(function (p, pi) {
+    var box = el("div", { style: "border:1px solid black; margin:5px; padding:5px;" });
+    var head = el("p");
+    head.appendChild(el("strong", { text: "Page " + (pi + 1) }));
+    var rand = el("input", { type: "checkbox" });
+    rand.checked = p.random;
+    rand.onchange = function () { p.random = rand.checked; scheduleSave(); };
+    head.appendChild(rand);
+    head.appendChild(el("label", { text: " random question order" }));
+    var rmPage = el("input", { type: "button", value: "Remove page" });
+    rmPage.onclick = function () {
+      currentDraft.pages = currentDraft.pages.filter(function (x) { return x !== p; });
+      scheduleSave();
+      renderPages();
+    };
+    head.appendChild(rmPage);
+    box.appendChild(head);
+
+    p.questions.forEach(function (q) {
+      var qbox = el("div", { style: "margin-left:10px; border-left:2px solid #af98ff; padding-left:8px;" });
+      renderQuestion(p, q, qbox);
+      box.appendChild(qbox);
+    });
+
+    var addQ = el("p");
+    var sel = el("select");
+    Object.keys(typeSchemas).forEach(function (t) { sel.appendChild(el("option", { value: t, text: t })); });
+    var btn = el("input", { type: "button", value: "Add question" });
+    btn.onclick = function () {
+      p.questions.push({ id: "q" + (p.questions.length + 1), type: sel.value, data: {} });
+      scheduleSave();
+      renderPages();
+    };
+    addQ.appendChild(sel);
+    addQ.appendChild(btn);
+    box.appendChild(addQ);
+    div.appendChild(box);
+  });
+}
+
+function renderMeta() {
+  if (!currentDraft) { return; }
+  var m = currentDraft.meta;
+  document.getElementById("meta-language").value = m.Language;
+  document.getElementById("meta-contact").value = m.Contact;
+  document.getElementById("meta-open").checked = m.Open;
+  document.getElementById("meta-password").value = m.Password;
+  document.getElementById("meta-pwmethod").value = m.PasswordMethod;
+  document.getElementById("meta-start").value = m.startText;
+  document.getElementById("meta-startformat").value = m.StartFormat;
+  document.getElementById("meta-end").value = m.endText;
+  document.getElementById("meta-endformat").value = m.EndFormat;
+  document.getElementById("meta-showprogress").checked = m.ShowProgress;
+  document.getElementById("meta-allowback").checked = m.AllowBack;
+  document.getElementById("meta-randompages").checked = m.RandomOrderPages;
+  document.getElementById("meta-randfirst").value = m.DoNotRandomiseFirstNPages;
+  document.getElementById("meta-randlast").value = m.DoNotRandomiseLastNPages;
+  document.getElementById("editor-slug").value = currentDraft.slug;
+}
+
+function readMeta() {
+  if (!currentDraft) { return; }
+  var m = currentDraft.meta;
+  m.Language = document.getElementById("meta-language").value;
+  m.Contact = document.getElementById("meta-contact").value;
+  m.Open = document.getElementById("meta-open").checked;
+  m.Password = document.getElementById("meta-password").value;
+  m.PasswordMethod = document.getElementById("meta-pwmethod").value;
+  m.startText = document.getElementById("meta-start").value;
+  m.StartFormat = document.getElementById("meta-startformat").value;
+  m.endText = document.getElementById("meta-end").value;
+  m.EndFormat = document.getElementById("meta-endformat").value;
+  m.ShowProgress = document.getElementById("meta-showprogress").checked;
+  m.AllowBack = document.getElementById("meta-allowback").checked;
+  m.RandomOrderPages = document.getElementById("meta-randompages").checked;
+  m.DoNotRandomiseFirstNPages = parseInt(document.getElementById("meta-randfirst").value, 10) || 0;
+  m.DoNotRandomiseLastNPages = parseInt(document.getElementById("meta-randlast").value, 10) || 0;
+  currentDraft.slug = document.getElementById("editor-slug").value.trim();
+}
+
+function showEditor(show) {
+  ["box-meta", "box-pages", "box-actions"].forEach(function (id) {
+    document.getElementById(id).style.display = show ? "" : "none";
+  });
+}
+
+function openDraft(slug) {
+  var d = loadDraft(slug);
+  if (!d) { setStatus("access-status", "No draft with slug " + slug); return; }
+  currentDraft = d;
+  renderMeta();
+  renderPages();
+  showEditor(true);
+  setStatus("access-status", "Draft " + slug + " loaded (autosaved to localStorage).");
+}
+
+/* ---------- committed surveys ---------- */
+
+function renderCommitted(keys) {
+  var div = document.getElementById("committed-list");
+  div.innerHTML = "";
+  if (!keys || keys.length === 0) {
+    div.textContent = "No committed surveys visible for this user.";
+    return;
+  }
+  var ul = document.createElement("ul");
+  keys.forEach(function (key) {
+    var li = document.createElement("li");
+    li.appendChild(el("strong", { text: key }));
+    li.appendChild(document.createTextNode(" "));
+    var open = el("input", { type: "button", value: "Open/Close" });
+    open.onclick = function () {
+      var v = window.prompt("Set Open (true/false):", "false");
+      if (v === null) { return; }
+      formPost("/editor/setmeta", { pw: document.getElementById("editor-pw").value, id: key, open: v }).then(function (j) {
+        setStatus("access-status", j.ok ? "Updated " + key : ("Error: " + (j.error || (j.errors || []).join("; "))));
+      });
+    };
+    var pw = el("input", { type: "button", value: "Results password" });
+    pw.onclick = function () {
+      var v = window.prompt("New results password for " + key + ":");
+      if (v === null) { return; }
+      formPost("/editor/setmeta", { pw: document.getElementById("editor-pw").value, id: key, Password: v }).then(function (j) {
+        setStatus("access-status", j.ok ? "Password updated for " + key : ("Error: " + (j.error || (j.errors || []).join("; "))));
+      });
+    };
+    var dup = el("input", { type: "button", value: "Duplicate as new" });
+    dup.onclick = function () {
+      formPost("/editor/load", { pw: document.getElementById("editor-pw").value, id: key }).then(function (j) {
+        if (!j.ok || !j.bundle) { setStatus("access-status", "Error: " + (j.error || "load failed")); return; }
+        var slug = window.prompt("Slug for the new survey:", "copy-of-" + key.toLowerCase().replace(/[^a-z0-9-]/g, ""));
+        if (!slug) { return; }
+        currentDraft = bundleToDraft(slug, j.bundle);
+        renderMeta();
+        renderPages();
+        showEditor(true);
+        saveDraft();
+        setStatus("access-status", "Duplicated " + key + " into draft " + slug + " (not committed yet).");
+      });
+    };
+    var dl = el("input", { type: "button", value: "Download ZIP" });
+    dl.onclick = function () {
+      formPost("/editor/download", { pw: document.getElementById("editor-pw").value, id: key }).then(function (j) {
+        if (j._blob) {
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(j._blob);
+          a.download = key + ".zip";
+          a.click();
+          URL.revokeObjectURL(a.href);
+        } else {
+          setStatus("access-status", "Error: " + (j.error || "download failed"));
+        }
+      });
+    };
+    [open, pw, dup, dl].forEach(function (b) { li.appendChild(b); li.appendChild(document.createTextNode(" ")); });
+    ul.appendChild(li);
+  });
+  div.appendChild(ul);
+}
+
+/* ---------- client-side zip (store, no compression) for draft download ---------- */
+
+var CRC_TABLE = (function () {
+  var t = new Uint32Array(256);
+  for (var n = 0; n < 256; n++) {
+    var c = n;
+    for (var k = 0; k < 8; k++) { c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); }
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  var c = 0xFFFFFFFF;
+  for (var i = 0; i < bytes.length; i++) { c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function buildZip(files) {
+  var encoder = new TextEncoder();
+  var chunks = [];
+  var central = [];
+  var offset = 0;
+  function u16(v) { return [v & 0xFF, (v >>> 8) & 0xFF]; }
+  function u32(v) { return [v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF]; }
+  Object.keys(files).forEach(function (name) {
+    var nameBytes = encoder.encode(name);
+    var data = encoder.encode(files[name]);
+    var crc = crc32(data);
+    var local = [].concat(
+      u32(0x04034b50), u16(20), u16(0), u16(0), u16(0), u16(0),
+      u32(crc), u32(data.length), u32(data.length), u16(nameBytes.length), u16(0)
+    );
+    chunks.push(new Uint8Array(local), nameBytes, data);
+    central.push({ name: nameBytes, crc: crc, size: data.length, offset: offset });
+    offset += local.length + nameBytes.length + data.length;
+  });
+  var centralStart = offset;
+  var centralBytes = [];
+  central.forEach(function (e) {
+    centralBytes.push(new Uint8Array([].concat(
+      u32(0x02014b50), u16(20), u16(20), u16(0), u16(0), u16(0), u16(0),
+      u32(e.crc), u32(e.size), u32(e.size), u16(e.name.length), u16(0), u16(0), u16(0), u16(0), u32(0),
+      u32(e.offset)
+    )), e.name);
+  });
+  var centralLen = 0;
+  centralBytes.forEach(function (c) { centralLen += c.length; });
+  var end = new Uint8Array([].concat(
+    u32(0x06054b50), u16(0), u16(0), u16(central.length), u16(central.length),
+    u32(centralLen), u32(centralStart), u16(0)
+  ));
+  var all = chunks.concat(centralBytes).concat([end]);
+  var total = 0;
+  all.forEach(function (c) { total += c.length; });
+  var out = new Uint8Array(total);
+  var pos = 0;
+  all.forEach(function (c) { out.set(c, pos); pos += c.length; });
+  return out;
+}
+
+/* ---------- init ---------- */
+
+document.addEventListener("DOMContentLoaded", function () {
+  var path = window.location.pathname;
+  SERVER_PATH = path.substring(0, path.length - "editor.html".length);
+
+  api("/editor/questiontypes").then(function (j) {
+    if (!j.ok) { setStatus("access-status", "Can not load question types"); return; }
+    formats = j.formats || [];
+    pwMethods = j.passwordMethods || [];
+    languages = j.languages || [];
+    (j.types || []).forEach(function (t) { typeSchemas[t.name] = t; });
+
+    function fillSelect(id, values, def) {
+      var s = document.getElementById(id);
+      s.innerHTML = "";
+      values.forEach(function (v) {
+        var o = el("option", { value: v, text: v });
+        if (v === def) { o.selected = true; }
+        s.appendChild(o);
+      });
+    }
+    fillSelect("meta-language", languages, languages[0]);
+    fillSelect("meta-pwmethod", pwMethods, pwMethods[0]);
+    fillSelect("meta-startformat", formats, "markdown");
+    fillSelect("meta-endformat", formats, "markdown");
+
+    renderDraftList();
+  });
+
+  document.getElementById("btn-new").onclick = function () {
+    var slug = document.getElementById("editor-slug").value.trim();
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)) { setStatus("access-status", "Invalid slug"); return; }
+    currentDraft = newDraft(slug);
+    renderMeta();
+    renderPages();
+    showEditor(true);
+    saveDraft();
+    setStatus("access-status", "New draft " + slug + " created.");
+  };
+
+  document.getElementById("btn-load-draft").onclick = function () {
+    var slug = document.getElementById("editor-slug").value.trim();
+    openDraft(slug);
+  };
+
+  document.getElementById("btn-list-committed").onclick = function () {
+    formPost("/editor/committed", { pw: document.getElementById("editor-pw").value }).then(function (j) {
+      if (!j.ok) { setStatus("access-status", "Error: " + (j.error || "forbidden")); renderCommitted([]); return; }
+      setStatus("access-status", "");
+      renderCommitted(j.keys);
+    });
+  };
+
+  document.getElementById("btn-add-page").onclick = function () {
+    if (!currentDraft) { return; }
+    currentDraft.pages.push({ random: false, questions: [] });
+    scheduleSave();
+    renderPages();
+  };
+
+  ["box-meta", "box-pages"].forEach(function (id) {
+    document.getElementById(id).addEventListener("input", function () { readMeta(); scheduleSave(); });
+    document.getElementById(id).addEventListener("change", function () { readMeta(); scheduleSave(); });
+  });
+  document.getElementById("editor-slug").addEventListener("input", function () {
+    if (currentDraft) { currentDraft.slug = document.getElementById("editor-slug").value.trim(); scheduleSave(); }
+  });
+
+  document.getElementById("btn-validate").onclick = function () {
+    readMeta();
+    saveDraft();
+    if (!currentDraft) { return; }
+    var bundle = draftToBundle(currentDraft);
+    api("/editor/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bundle)
+    }).then(function (j) {
+      setStatus("action-status", j.ok ? "Valid." : ("Invalid: " + (j.errors || [j.error]).join("; ")));
+    });
+  };
+
+  document.getElementById("btn-commit").onclick = function () {
+    readMeta();
+    saveDraft();
+    if (!currentDraft) { return; }
+    var bundle = draftToBundle(currentDraft);
+    api("/editor/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pw: document.getElementById("editor-pw").value, slug: currentDraft.slug, files: bundle.files })
+    }).then(function (j) {
+      if (!j.ok) {
+        setStatus("action-status", "Commit failed: " + (j.errors || [j.error]).join("; "));
+        return;
+      }
+      setStatus("action-status", "Committed.");
+      var res = document.getElementById("commit-result");
+      res.style.display = "";
+      document.getElementById("commit-key").textContent = j.key;
+      var link = document.getElementById("commit-link");
+      link.href = j.url;
+      deleteDraft(currentDraft.slug);
+      currentDraft = null;
+      showEditor(false);
+    });
+  };
+
+  document.getElementById("btn-download-draft").onclick = function () {
+    readMeta();
+    if (!currentDraft) { setStatus("draft-status", "No draft open."); return; }
+    var bundle = draftToBundle(currentDraft);
+    var zipBytes = buildZip(bundle.files);
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([zipBytes], { type: "application/zip" }));
+    a.download = currentDraft.slug + ".zip";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setStatus("draft-status", "Draft downloaded as ZIP (no server involved).");
+  };
+
+  document.getElementById("btn-upload").onclick = function () {
+    var f = document.getElementById("upload-zip").files[0];
+    if (!f) { setStatus("draft-status", "Choose a ZIP file first."); return; }
+    var fd = new FormData();
+    fd.append("zip", f);
+    api("/editor/upload", { method: "POST", body: fd }).then(function (j) {
+      if (!j.ok || !j.bundle) {
+        setStatus("draft-status", "Upload invalid: " + (j.errors || [j.error]).join("; "));
+        return;
+      }
+      var slug = window.prompt("Slug for the uploaded survey:", "uploaded-survey");
+      if (!slug) { return; }
+      currentDraft = bundleToDraft(slug, j.bundle);
+      renderMeta();
+      renderPages();
+      showEditor(true);
+      saveDraft();
+      setStatus("draft-status", "ZIP validated and loaded as draft " + slug + " (not committed).");
+    });
+  };
+});

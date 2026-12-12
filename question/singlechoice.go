@@ -32,6 +32,18 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("single choice", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Random", Label: "Random order of answers", Type: "bool"},
+			{Name: "Required", Label: "Required", Type: "bool"},
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Answers", Label: "Answers (id, text)", Type: "pairlist", Required: true},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactorySingleChoice is the factory for single choice questions.

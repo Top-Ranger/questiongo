@@ -44,6 +44,7 @@ var rootPath string
 var resultsTemplate *template.Template
 var resultsAccessTemplate *template.Template
 var reloadTemplate *template.Template
+var editorTemplate *template.Template
 
 var dsgvo []byte
 var impressum []byte
@@ -79,6 +80,11 @@ func init() {
 	}
 
 	reloadTemplate, err = template.ParseFS(templateFiles, "template/reload.html")
+	if err != nil {
+		panic(err)
+	}
+
+	editorTemplate, err = template.ParseFS(templateFiles, "template/editor.html")
 	if err != nil {
 		panic(err)
 	}
@@ -225,6 +231,18 @@ func initialiseServer() error {
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/results.html"}, ""), resultsHandle)
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/reload.html"}, ""), reloadHandle)
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/results.csv"}, ""), func(w http.ResponseWriter, r *http.Request) { resultDownloadHandle(w, r, "csv") })
+
+	// Editor
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor.html"}, ""), editorHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/questiontypes"}, ""), editorQuestionTypesHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/committed"}, ""), editorCommittedHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/load"}, ""), editorLoadHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/validate"}, ""), editorValidateHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/upload"}, ""), editorUploadHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/download"}, ""), editorDownloadHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/commit"}, ""), editorCommitHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/setmeta"}, ""), editorSetmetaHandle)
+
 	http.HandleFunc("/", questionnaireHandle)
 
 	return nil
@@ -578,7 +596,7 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 
 		log.Println("Reloading questionnaires")
 
-		q, err := LoadAllQuestionnaires(config.DataFolder)
+		err = reloadQuestionnaires()
 		if err != nil {
 			rw.WriteHeader(http.StatusInternalServerError)
 			if isWebsite {
@@ -590,10 +608,6 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 			log.Println(err)
 			return
 		}
-
-		questionnairesLock.Lock()
-		questionnaires = q
-		questionnairesLock.Unlock()
 
 		rw.WriteHeader(http.StatusOK)
 		if isWebsite {
@@ -609,6 +623,18 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 		rw.Write([]byte(fmt.Sprintf("unknown method %s for reload", r.Method)))
 		return
 	}
+}
+
+// reloadQuestionnaires reloads all questionnaires from the data folder and swaps them in.
+func reloadQuestionnaires() error {
+	q, err := LoadAllQuestionnaires(config.DataFolder)
+	if err != nil {
+		return err
+	}
+	questionnairesLock.Lock()
+	questionnaires = q
+	questionnairesLock.Unlock()
+	return nil
 }
 
 // RunServer starts the actual server.
