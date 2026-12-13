@@ -455,13 +455,16 @@ function renderQuestion(page, q, container) {
   applyQuestionDefaults(q);
   q._inputs = {};
   container.innerHTML = "";
-  var head = el("div", {});
+  container.className = "question-box";
+  var head = el("div", { "class": "question-head" });
+  head.appendChild(el("span", { "class": "qtype-badge", text: q.type }));
+  head.appendChild(document.createTextNode(" "));
   head.appendChild(el("label", { text: "ID: ", "class": "req" }));
   var idInput = el("input", { type: "text", value: q.id, pattern: "[A-Za-z0-9-]+", style: "width:10em" });
   idInput.oninput = function () { q.id = idInput.value.trim(); scheduleSave(); };
   head.appendChild(idInput);
   head.appendChild(document.createTextNode(" "));
-  head.appendChild(el("label", { text: "Type: ", "class": "req" }));
+  head.appendChild(el("label", { text: "Change type: " }));
   var typeSelect = el("select");
   Object.keys(typeSchemas).forEach(function (t) {
     var o = el("option", { value: t, text: t });
@@ -475,7 +478,8 @@ function renderQuestion(page, q, container) {
     renderQuestion(page, q, container);
   };
   head.appendChild(typeSelect);
-  var rm = el("input", { type: "button", value: "Remove" });
+  head.appendChild(document.createTextNode(" "));
+  var rm = el("input", { type: "button", value: "Remove question" });
   rm.onclick = function () {
     page.questions = page.questions.filter(function (x) { return x !== q; });
     scheduleSave();
@@ -504,14 +508,15 @@ function renderPages() {
   div.innerHTML = "";
   if (!currentDraft) { return; }
   currentDraft.pages.forEach(function (p, pi) {
-    var box = el("div", { style: "border:1px solid black; margin:5px; padding:5px;" });
+    var box = el("div", { "class": "page-box" });
+    box.appendChild(el("h2", { text: "Page " + (pi + 1) }));
     var head = el("p");
-    head.appendChild(el("strong", { text: "Page " + (pi + 1) }));
     var rand = el("input", { type: "checkbox" });
     rand.checked = p.random;
     rand.onchange = function () { p.random = rand.checked; scheduleSave(); };
     head.appendChild(rand);
     head.appendChild(el("label", { text: " random question order" }));
+    head.appendChild(document.createTextNode(" "));
     var rmPage = el("input", { type: "button", value: "Remove page" });
     rmPage.onclick = function () {
       currentDraft.pages = currentDraft.pages.filter(function (x) { return x !== p; });
@@ -522,12 +527,12 @@ function renderPages() {
     box.appendChild(head);
 
     p.questions.forEach(function (q) {
-      var qbox = el("div", { style: "margin-left:10px; border-left:2px solid #af98ff; padding-left:8px;" });
+      var qbox = el("div");
       renderQuestion(p, q, qbox);
       box.appendChild(qbox);
     });
 
-    var addQ = el("p");
+    var addQ = el("p", { "class": "add-question" });
     var sel = el("select");
     Object.keys(typeSchemas).forEach(function (t) { sel.appendChild(el("option", { value: t, text: t })); });
     var btn = el("input", { type: "button", value: "Add question" });
@@ -537,6 +542,7 @@ function renderPages() {
       renderPages();
     };
     addQ.appendChild(sel);
+    addQ.appendChild(document.createTextNode(" "));
     addQ.appendChild(btn);
     box.appendChild(addQ);
     div.appendChild(box);
