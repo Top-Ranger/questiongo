@@ -264,5 +264,28 @@ func (fs *fileSafe) GetData(questionnaireID string, questionID []string) ([][]st
 	return result, nil
 }
 
+// DeleteData removes all stored answers of the questionnaire.
+func (fs *fileSafe) DeleteData(questionnaireID string) error {
+	if err := fileSafeValidID(questionnaireID); err != nil {
+		return err
+	}
+
+	fs.mutex.Lock()
+	defer fs.mutex.Unlock()
+
+	if !fs.configured {
+		return ErrFileSafeNotConfigured
+	}
+
+	delete(fs.counters, questionnaireID)
+
+	dir := filepath.Join(fs.path, questionnaireID)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("filesafe: can not delete %s: %w", dir, err)
+	}
+	fs.syncDir(fs.path)
+	return nil
+}
+
 func (fs *fileSafe) FlushAndClose() {
 }

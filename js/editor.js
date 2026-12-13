@@ -733,6 +733,14 @@ function openDraft(slug) {
 
 /* ---------- committed surveys ---------- */
 
+function refreshCommitted() {
+  authPost("/editor/committed", {}).then(function (j) {
+    if (!j.ok) { setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || t("EditorForbidden")), "error"); renderCommitted([], {}); return; }
+    setStatus("access-status", "", "");
+    renderCommitted(j.keys, j.open || {});
+  });
+}
+
 function renderCommitted(keys, openMap) {
   var div = document.getElementById("committed-list");
   div.innerHTML = "";
@@ -810,7 +818,37 @@ function renderCommitted(keys, openMap) {
         }
       });
     };
-    [open, pw, dup, dl].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
+    var del = el("input", { type: "button", value: t("EditorDelete") });
+    del.onclick = function () {
+      // First click never deletes: swap the actions for a type-the-key
+      // confirmation. The confirm button stays disabled until the input
+      // matches the survey key exactly, and Cancel restores the normal row.
+      tdActions.innerHTML = "";
+      tdActions.appendChild(el("div", { text: t("EditorDeleteTypeKey") }));
+      var input = el("input", { type: "text", value: "" });
+      var confirmBtn = el("input", { type: "button", value: t("EditorDeleteConfirmBtn") });
+      confirmBtn.disabled = true;
+      var cancel = el("input", { type: "button", value: t("EditorDeleteCancel") });
+      input.oninput = function () { confirmBtn.disabled = input.value !== key; };
+      cancel.onclick = function () { refreshCommitted(); };
+      confirmBtn.onclick = function () {
+        if (input.value !== key) { return; }
+        authPost("/editor/delete", { id: key, confirm: input.value }).then(function (j) {
+          if (j.ok) {
+            setStatus("access-status", t("EditorDeleted") + " " + key, "ok");
+          } else {
+            setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || (j.errors || []).join("; ")), "error");
+          }
+          refreshCommitted();
+        });
+      };
+      tdActions.appendChild(input);
+      tdActions.appendChild(document.createTextNode(" "));
+      tdActions.appendChild(confirmBtn);
+      tdActions.appendChild(document.createTextNode(" "));
+      tdActions.appendChild(cancel);
+    };
+    [open, pw, dup, dl, del].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
     tr.appendChild(tdActions);
     tbody.appendChild(tr);
   });
@@ -925,13 +963,7 @@ document.addEventListener("DOMContentLoaded", function () {
     openDraft(slug);
   };
 
-  document.getElementById("btn-list-committed").onclick = function () {
-    authPost("/editor/committed", {}).then(function (j) {
-      if (!j.ok) { setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || t("EditorForbidden")), "error"); renderCommitted([], {}); return; }
-      setStatus("access-status", "", "");
-      renderCommitted(j.keys, j.open || {});
-    });
-  };
+  document.getElementById("btn-list-committed").onclick = refreshCommitted;
 
   document.getElementById("btn-dismiss-success").onclick = function () {
     document.getElementById("commit-success").style.display = "none";

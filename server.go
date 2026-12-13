@@ -19,12 +19,15 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	pathpkg "path"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +54,14 @@ var impressum []byte
 
 var questionnairesLock sync.RWMutex
 var questionnaires map[string]Questionnaire
+
+// deletedQuestionnaire is the in-memory tombstone of a deleted survey.
+// It only keeps what is needed to serve the localized "deleted" page.
+type deletedQuestionnaire struct {
+	Language string
+}
+
+var deletedQuestionnaires map[string]deletedQuestionnaire
 
 //go:embed static font js css
 var cachedFiles embed.FS
@@ -221,9 +232,7 @@ func initialiseServer() error {
 	})
 
 	// Questionnaires
-	questionnairesLock.Lock()
-	questionnaires, err = LoadAllQuestionnaires(os.DirFS(config.DataFolder), ".")
-	questionnairesLock.Unlock()
+	err = reloadQuestionnaires()
 	if err != nil {
 		return err
 	}
@@ -242,6 +251,7 @@ func initialiseServer() error {
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/download"}, ""), editorDownloadHandle)
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/commit"}, ""), editorCommitHandle)
 	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/setmeta"}, ""), editorSetmetaHandle)
+	http.HandleFunc(strings.Join([]string{config.ServerPath, "/editor/delete"}, ""), editorDeleteHandle)
 
 	http.HandleFunc("/", questionnaireHandle)
 
@@ -269,9 +279,20 @@ func questionnaireHandle(rw http.ResponseWriter, r *http.Request) {
 	key = strings.TrimLeft(key, "/")
 	questionnairesLock.RLock()
 	q, ok := questionnaires[key]
+	d, deleted := deletedQuestionnaires[key]
 	questionnairesLock.RUnlock()
 	if !ok {
 		rw.WriteHeader(http.StatusNotFound)
+		if deleted {
+			translationStruct, err := translation.GetTranslation(d.Language)
+			if err != nil {
+				log.Printf("server: error while getting translation (%s) for deleted questionnaire %s: %s", d.Language, key, err.Error())
+				translationStruct = translation.GetDefaultTranslation()
+			}
+			t := errorTemplateStruct{template.HTML(fmt.Sprintf("<h1>%s</h1>", translationStruct.QuestionnaireDeleted)), translationStruct, config.ServerPath}
+			errorTemplate.Execute(rw, t)
+			return
+		}
 		translationStruct := translation.GetDefaultTranslation()
 		t := errorTemplateStruct{template.HTML(fmt.Sprintf("<h1>%s</h1>", translationStruct.CanNotFindQuestionnaire)), translationStruct, config.ServerPath}
 		errorTemplate.Execute(rw, t)
@@ -626,15 +647,56 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 }
 
 // reloadQuestionnaires reloads all questionnaires from the data folder and swaps them in.
+// Deleted questionnaires (tombstone marker .deleted) are loaded into the in-memory
+// tombstone map as well, so serving the "deleted" page needs no disk access.
 func reloadQuestionnaires() error {
-	q, err := LoadAllQuestionnaires(os.DirFS(config.DataFolder), ".")
+	fsys := os.DirFS(config.DataFolder)
+	q, err := LoadAllQuestionnaires(fsys, ".")
+	if err != nil {
+		return err
+	}
+	d, err := loadDeletedQuestionnaires(fsys, ".")
 	if err != nil {
 		return err
 	}
 	questionnairesLock.Lock()
 	questionnaires = q
+	deletedQuestionnaires = d
 	questionnairesLock.Unlock()
 	return nil
+}
+
+// deletedMarker is the on-disk tombstone written into a deleted survey's directory.
+type deletedMarker struct {
+	Language  string `json:"Language"`
+	DeletedAt string `json:"DeletedAt"`
+}
+
+// loadDeletedQuestionnaires scans the data folder for tombstoned surveys
+// (directories containing a .deleted marker) and returns them keyed by directory name.
+func loadDeletedQuestionnaires(fsys fs.FS, dataPath string) (map[string]deletedQuestionnaire, error) {
+	deleted := make(map[string]deletedQuestionnaire)
+
+	dirs, err := fs.ReadDir(fsys, dataPath)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range dirs {
+		if !dirs[i].IsDir() || strings.HasPrefix(dirs[i].Name(), ".tmp-") {
+			continue
+		}
+		b, err := fs.ReadFile(fsys, pathpkg.Join(dataPath, dirs[i].Name(), ".deleted"))
+		if err != nil {
+			continue // no tombstone marker - not a deleted survey
+		}
+		var marker deletedMarker
+		if err := json.Unmarshal(b, &marker); err != nil {
+			log.Printf("load deleted questionnaires: can not parse %s: %s", pathpkg.Join(dataPath, dirs[i].Name(), ".deleted"), err.Error())
+		}
+		deleted[dirs[i].Name()] = deletedQuestionnaire{Language: marker.Language}
+	}
+	return deleted, nil
 }
 
 // RunServer starts the actual server.

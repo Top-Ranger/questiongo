@@ -120,6 +120,7 @@ type Format interface {
 type DataSafe interface {
 	SaveData(questionnaireID string, questionID, data []string) error // Must preserve the order of data for a questionnaireID, questionID combination
 	GetData(questionnaireID string, questionID []string) ([][]string, error)
+	DeleteData(questionnaireID string) error // Must delete all data stored for the questionnaire
 	LoadConfig(data []byte) error
 	FlushAndClose()
 }

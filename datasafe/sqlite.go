@@ -207,6 +207,46 @@ func (m *sqlite) GetData(questionnaireID string, questionID []string) ([][]strin
 	return result, nil
 }
 
+// DeleteData removes all stored answers of the questionnaire in a single transaction.
+func (m *sqlite) DeleteData(questionnaireID string) error {
+	if m.db == nil {
+		return ErrSQliteNotConfigured
+	}
+
+	if len(questionnaireID) > SQLiteMaxLengthID {
+		return ErrSQLiteIDtooLong
+	}
+
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+
+	successful := false
+
+	defer func() {
+		if !successful {
+			err := tx.Rollback()
+			if err != nil {
+				log.Printf("sqlite: can not rollback transaction: %s", err.Error())
+			}
+		}
+	}()
+
+	_, err = tx.Exec("DELETE FROM data WHERE questionnaire=?", questionnaireID)
+	if err != nil {
+		return err
+	}
+
+	err = tx.Commit()
+	if err != nil {
+		return err
+	}
+
+	successful = true
+	return nil
+}
+
 func (m *sqlite) FlushAndClose() {
 	if m.db == nil {
 		return

@@ -171,9 +171,9 @@ House style: header/footer without logo, alternating grey `.flex-item` boxes (ma
 - `go test -run TestEditorFlow .` (editor_test.go): editor page renders, questiontypes, validate (good/bad), commit auth (wrong pw, unknown user, bad slug), file permissions + `.owner`, bob-with-same-password identified as bob, per-user committed lists (ownerless admin-only), load/setmeta forbidden for others, setmeta whitelist applied + strict `open` + rejected `PasswordMethod` leaves file unmodified, download zip contents, upload roundtrip, user-style root-folder zip, macOS-junk zip, `.owner` with `ignoreowner=false` rejected, zip-slip rejected.
 - Manual browser pass recommended for the UI (not covered by the Go test).
 
-## 14. Deleting surveys (planned)
+## 14. Deleting surveys
 
-Status: planned, not yet implemented.
+Status: implemented (PR #18).
 
 ### 14.1 Semantics
 

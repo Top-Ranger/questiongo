@@ -78,9 +78,9 @@ type editorJSONResponse struct {
 }
 
 type editorTemplateStruct struct {
-	Translation      translation.Translation
-	TranslationJSON  template.JS
-	ServerPath       string
+	Translation     translation.Translation
+	TranslationJSON template.JS
+	ServerPath      string
 }
 
 // editorSetmetaWhitelist holds the only questionnaire.json fields changeable after commit.
@@ -917,6 +917,150 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("editor: metadata updated for %s (owner %q) from %s", id, username, helper.GetRealIP(r))
 	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true})
+}
+
+// editorDeleteLock serializes delete requests: close → delete answers →
+// tombstone → reload must not interleave with another delete or setmeta.
+var editorDeleteLock sync.Mutex
+
+// editorDeleteHandle permanently deletes a committed survey:
+//  1. the survey is closed (Open=false + reload) so no new answers come in,
+//  2. all current answers are deleted via the datasafe,
+//  3. the survey directory is replaced by a tombstone (.deleted marker), so the
+//     key stays reserved and no new survey can overwrite the old link.
+//
+// The request must carry confirm == id, otherwise nothing is deleted.
+func editorDeleteHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	username, ok := editorRequireAuth(rw, r)
+	if !ok {
+		return
+	}
+	editorDeleteLock.Lock()
+	defer editorDeleteLock.Unlock()
+	id := r.PostFormValue("id")
+	if !editorFilenameRegex.MatchString(id) {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
+		return
+	}
+	if r.PostFormValue("confirm") != id {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "confirmation does not match id"})
+		return
+	}
+	if !editorVisible(username, id) {
+		editorWriteJSON(rw, http.StatusForbidden, editorJSONResponse{OK: false, Error: "forbidden"})
+		return
+	}
+
+	questionnairesLock.RLock()
+	q, ok := questionnaires[id]
+	_, deleted := deletedQuestionnaires[id]
+	questionnairesLock.RUnlock()
+	if !ok {
+		if deleted {
+			editorWriteJSON(rw, http.StatusGone, editorJSONResponse{OK: false, Error: "already deleted"})
+			return
+		}
+		editorWriteJSON(rw, http.StatusNotFound, editorJSONResponse{OK: false, Error: "not found"})
+		return
+	}
+
+	dir := filepath.Join(config.DataFolder, id)
+
+	// 1. Close the survey so no new answers come in
+	if q.Open {
+		b, err := os.ReadFile(filepath.Join(dir, "questionnaire.json"))
+		if err != nil {
+			editorWriteJSON(rw, http.StatusNotFound, editorJSONResponse{OK: false, Error: "not found"})
+			return
+		}
+		var doc map[string]interface{}
+		if err := json.Unmarshal(b, &doc); err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "can not parse questionnaire.json"})
+			return
+		}
+		doc["Open"] = false
+		newJSON, err := json.MarshalIndent(doc, "", "    ")
+		if err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+			return
+		}
+		bundle, err := readBundleFromDir(dir)
+		if err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+			return
+		}
+		bundle.Files["questionnaire.json"] = string(newJSON)
+		if err := validateBundle(bundle.Files, id); err != nil {
+			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+			return
+		}
+		if err := writeQuestionnaireJSONAtomic(dir, newJSON); err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+			return
+		}
+		if err := reloadQuestionnaires(); err != nil {
+			log.Printf("editor: close-before-delete of %s succeeded but reload failed: %s", id, err.Error())
+		}
+	}
+
+	// 2. Delete all current answers
+	safe, ok := registry.GetDataSafe(config.DataSafe)
+	if !ok {
+		log.Printf("editor: can not get datasafe %s", config.DataSafe)
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	if err := safe.DeleteData(id); err != nil {
+		log.Printf("editor: error deleting answers for questionnaire %s: %s", id, err.Error())
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+
+	// 3. Replace the survey directory by a tombstone, reserving the key
+	marker, err := json.Marshal(deletedMarker{Language: q.Language, DeletedAt: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	if err := tombstoneDir(dir, marker); err != nil {
+		log.Printf("editor: error tombstoning questionnaire %s: %s", id, err.Error())
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+
+	if err := reloadQuestionnaires(); err != nil {
+		log.Printf("editor: delete of %s succeeded but reload failed: %s", id, err.Error())
+	}
+	log.Printf("editor: deleted questionnaire %s (owner %q) from %s", id, username, helper.GetRealIP(r))
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true})
+}
+
+// tombstoneDir empties a committed survey directory and writes the .deleted marker.
+// The directory itself is kept (key reservation); permissions are restored to 0555.
+func tombstoneDir(dir string, marker []byte) error {
+	if err := os.Chmod(dir, 0755); err != nil {
+		return err
+	}
+	defer os.Chmod(dir, 0555)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for i := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, entries[i].Name())); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, ".deleted"), marker, 0444)
 }
 
 // writeQuestionnaireJSONAtomic replaces questionnaire.json in dir via a
