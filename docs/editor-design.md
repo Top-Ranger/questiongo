@@ -170,3 +170,43 @@ House style: header/footer without logo, alternating grey `.flex-item` boxes (ma
 - `go build ./...`, `go vet ./...`, `gofmt -l .` clean; `node --check js/editor.js`.
 - `go test -run TestEditorFlow .` (editor_test.go): editor page renders, questiontypes, validate (good/bad), commit auth (wrong pw, unknown user, bad slug), file permissions + `.owner`, bob-with-same-password identified as bob, per-user committed lists (ownerless admin-only), load/setmeta forbidden for others, setmeta whitelist applied + strict `open` + rejected `PasswordMethod` leaves file unmodified, download zip contents, upload roundtrip, user-style root-folder zip, macOS-junk zip, `.owner` with `ignoreowner=false` rejected, zip-slip rejected.
 - Manual browser pass recommended for the UI (not covered by the Go test).
+
+## 14. Deleting surveys (planned)
+
+Status: planned, not yet implemented.
+
+### 14.1 Semantics
+
+Deletion of a committed survey happens in this exact order:
+
+1. **Close** the questionnaire (`Open=false` in `questionnaire.json`, atomic write + reload) so no new answers come in.
+2. **Delete all current answers** via a new `DeleteData(questionnaireID)` method on the `registry.DataSafe` interface, implemented by **all** data safes (`filesafe`, `sqlite`, `mysql`, `fileappend`).
+3. **Delete the survey but reserve the key**: the directory `DataFolder/<key>` is kept as a *tombstone* — all files are removed and a `.deleted` marker (JSON: language, deletion time) is written. Because the directory still exists, `editorCommitHandle`'s existing `os.Stat` uniqueness check keeps the exact key reserved forever, so no new survey can ever overwrite a previously existing link. Only the exact key is reserved: the random 6-char prefix means users may freely create similar surveys under a new slug later.
+
+Visitors of an old link get a localized "this survey has been deleted" page (404) in the survey's language (stored in the tombstone), instead of the generic "can not find questionnaire".
+
+### 14.2 In-memory tombstones
+
+Like questionnaires themselves, deleted questionnaires are held **in memory**: `reloadQuestionnaires()` additionally scans `DataFolder` for `.deleted` markers and fills a `deletedQuestionnaires map[string]deletedInfo` (guarded by the same `questionnairesLock`). The old-link handler looks up this map — no disk reads per request, minimal RAM (one small struct per deleted survey).
+
+### 14.3 Endpoint `POST /editor/delete`
+
+- Registered next to the other `/editor/*` routes; handled by `editorDeleteHandle` in `editor.go`.
+- Rate limited with the same per-IP token bucket as `/editor/validate` (`editorRateAllow`, 1 req/s, burst 60) as defence in depth; 429 on excess.
+- POST only; auth via `editorRequireAuth`; visibility via `editorVisible` (owner or `EditorAdmin`); id must match `editorFilenameRegex`.
+- **Accident resistance**: the request must carry `confirm` exactly equal to the survey `id`; anything else → 400, nothing touched. Requests serialized by a dedicated mutex.
+- Flow: close (if still open) → `DeleteData` → tombstone the directory (chmod dance like setmeta, restore `0555` after) → `reloadQuestionnaires()`.
+
+### 14.4 Editor UI
+
+- New "Delete" button in the committed-surveys table, placed last in the actions column.
+- **Panic resistance**: the first click does not delete. It swaps the row's actions for an inline confirmation — a text input ("type the survey key to confirm"), a **Confirm deletion** button that stays disabled until the input matches the key exactly, and a **Cancel** button that restores the normal row. The destructive action is thus never the "next" button of a dialog. The confirm POST sends `id` + `confirm=<typed key>`.
+
+### 14.5 Translations
+
+- New `QuestionnaireDeleted` string in `translation.Translation` + `en.json` / `de.json`, used for the old-link page.
+- New editor strings for the delete flow (`EditorDeleteConfirmPrompt`, `EditorDeleteConfirmBtn`, `EditorDeleteCancelled`, `EditorDeleted`, …) in `en.json` / `de.json`.
+
+### 14.6 Tests
+
+`editor_test.go`: delete requires auth; wrong/missing `confirm` → 400 and survey untouched; success path on a fixture survey (answers gone from the datasafe, `questionnaire.json` gone, `.deleted` present, key reserved against re-commit, old link serves the localized deleted message, in-memory tombstone map updated on reload); rate limit → 429.
