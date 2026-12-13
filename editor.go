@@ -151,10 +151,11 @@ func editorVisible(username, key string) bool {
 	return owner != "" && owner == username
 }
 
-const editorRateLimit = rate.Limit(1) // sustained editor requests per IP per second
-const editorRateBurst = 60            // max burst per IP (equivalent to the former 60/min)
-const editorRateMaxTrackedIPs = 4096  // hard cap so the per-IP map can not grow unbounded
-const editorRateIdlePurge = time.Hour // entries idle this long are purged once the cap is hit
+const editorRateLimit = rate.Limit(1)       // sustained editor requests per IP per second
+const editorRateBurst = 60                  // max burst per IP (equivalent to the former 60/min)
+const editorRateMaxTrackedIPs = 4096        // hard cap so the per-IP map can not grow unbounded
+const editorRateIdlePurge = time.Hour       // entries idle this long are purged
+const editorRatePurgeInterval = time.Minute // idle purge runs at most this often
 
 type editorRateEntry struct {
 	limiter  *rate.Limiter
@@ -163,51 +164,62 @@ type editorRateEntry struct {
 
 var editorLimiterState = struct {
 	sync.Mutex
-	entries map[string]*editorRateEntry
-}{entries: make(map[string]*editorRateEntry)}
+	entries   map[string]*editorRateEntry
+	lastPurge time.Time
+}{entries: make(map[string]*editorRateEntry), lastPurge: time.Now()}
+
+// editorPurgeLocked deletes entries idle for longer than editorRateIdlePurge.
+// Caller must hold editorLimiterState's lock.
+func editorPurgeLocked(now time.Time) {
+	for k, e := range editorLimiterState.entries {
+		if now.Sub(e.lastSeen) > editorRateIdlePurge {
+			delete(editorLimiterState.entries, k)
+		}
+	}
+	editorLimiterState.lastPurge = now
+}
 
 // editorRateAllow reports whether the IP may issue another editor API request.
-// One token-bucket limiter (1 req/s, burst 60) per IP; entries idle for
-// editorRateIdlePurge are purged when the tracking cap is reached, and the
-// oldest entry is evicted as a last resort, so the map stays bounded even
-// under forged or rotating identities.
+// One token-bucket limiter (1 req/s, burst 60) per IP. To keep the map bounded
+// without making every request pay a scan under the lock, idle entries are
+// purged on a schedule (at most once per editorRatePurgeInterval), and the
+// O(n) oldest-entry eviction runs only when a new IP is tracked while the map
+// is at its cap. Requests from already-tracked IPs never scan.
 // Failed logins are logged (if enabled) so external tools such as gerberos can ban offenders.
 func editorRateAllow(r *http.Request) bool {
 	ip := helper.GetRealIP(r)
 	now := time.Now()
 	editorLimiterState.Lock()
 	defer editorLimiterState.Unlock()
-	if len(editorLimiterState.entries) >= editorRateMaxTrackedIPs {
-		for k, e := range editorLimiterState.entries {
-			if now.Sub(e.lastSeen) > editorRateIdlePurge {
-				delete(editorLimiterState.entries, k)
-			}
-		}
-		for len(editorLimiterState.entries) >= editorRateMaxTrackedIPs {
-			oldest := ""
-			var oldestSeen time.Time
-			for k, e := range editorLimiterState.entries {
-				if oldest == "" || e.lastSeen.Before(oldestSeen) {
-					oldest = k
-					oldestSeen = e.lastSeen
-				}
-			}
-			if oldest == "" {
-				break
-			}
-			delete(editorLimiterState.entries, oldest)
-		}
+	if now.Sub(editorLimiterState.lastPurge) >= editorRatePurgeInterval {
+		editorPurgeLocked(now)
 	}
 	e, ok := editorLimiterState.entries[ip]
-	if !ok {
-		e = &editorRateEntry{limiter: rate.NewLimiter(editorRateLimit, editorRateBurst), lastSeen: now}
-		editorLimiterState.entries[ip] = e
+	if ok {
+		e.lastSeen = now
+		return e.limiter.AllowN(now, 1)
 	}
-	e.lastSeen = now
+	for len(editorLimiterState.entries) >= editorRateMaxTrackedIPs {
+		oldest := ""
+		var oldestSeen time.Time
+		for k, v := range editorLimiterState.entries {
+			if oldest == "" || v.lastSeen.Before(oldestSeen) {
+				oldest = k
+				oldestSeen = v.lastSeen
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		delete(editorLimiterState.entries, oldest)
+	}
+	e = &editorRateEntry{limiter: rate.NewLimiter(editorRateLimit, editorRateBurst), lastSeen: now}
+	editorLimiterState.entries[ip] = e
 	return e.limiter.AllowN(now, 1)
 }
 
 func editorRateLimited(rw http.ResponseWriter) {
+	rw.Header().Set("Retry-After", "1")
 	editorWriteJSON(rw, http.StatusTooManyRequests, editorJSONResponse{OK: false, Error: "too many requests"})
 }
 
