@@ -159,7 +159,11 @@ House style: header/footer without logo, alternating grey `.flex-item` boxes (ma
 - Validation always via the production loader; invalid bundles never reach `DataFolder` permanently.
 - No secrets in URLs; passwords only in POST bodies.
 - After commit only `questionnaire.json` is writable, and every write to it goes through the whitelist + loader validation; all other files are read-only; the editor never re-opens committed surveys for editing.
+- Caveat: during a setmeta change the committed directory is briefly made owner-writable (`0755`) so the new `questionnaire.json` can be written to a temp file and atomically renamed into place; the directory is restored to `0555` immediately afterwards. setmeta requests are serialized by a mutex, so this window never overlaps another setmeta write.
+- Note on pre-existing (ownerless) surveys: running setmeta on such a survey also normalises its directory to `0555` (files to `0444`, `questionnaire.json` to `0644`), matching committed surveys. This is intended: after answers exist, changing anything except the whitelisted metadata in `questionnaire.json` is undefined behaviour, so external tooling must not rely on those directories staying writable.
 - Draft download from localStorage is client-side only, no auth, no server-side data.
+- All editor API endpoints are rate-limited per IP (token bucket, 1 req/s with burst 60, bounded tracking of 4096 IPs with scheduled idle purge). Effective limiting assumes the loopback-only deployment sits behind a trusted reverse proxy that overwrites `Forwarded`/`X-Forwarded-For`; failed logins are logged (`LogFailedLogin`) so external banning tools (e.g. gerberos) can act on them.
+- Live validation while editing runs purely client-side; the server-side `/editor/validate` is only called for explicit user actions (validate button, ZIP upload), so the rate limit does not throttle normal editing.
 
 ## 13. Verification
 

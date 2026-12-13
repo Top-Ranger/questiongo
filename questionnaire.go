@@ -493,7 +493,7 @@ func LoadAllQuestionnaires(fsys fs.FS, dataPath string) (map[string]Questionnair
 	}
 
 	for i := range dirs {
-		if !dirs[i].IsDir() {
+		if !dirs[i].IsDir() || strings.HasPrefix(dirs[i].Name(), ".tmp-") {
 			continue
 		}
 		content, err := fs.ReadDir(fsys, pathpkg.Join(dataPath, dirs[i].Name()))
