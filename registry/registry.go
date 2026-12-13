@@ -55,6 +55,7 @@ type QuestionField struct {
 	Type     QuestionFieldType `json:"type"`
 	Required bool              `json:"required"`
 	Hint     string            `json:"hint,omitempty"`
+	Default  interface{}       `json:"default,omitempty"`
 }
 
 // QuestionTypeInfo describes a question type for the editor UI.

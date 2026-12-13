@@ -34,7 +34,7 @@ func init() {
 		Fields: []registry.QuestionField{
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
 			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
-			{Name: "Lines", Label: "Text area height (lines)", Type: "number", Required: true},
+			{Name: "Lines", Label: "Text area height (lines)", Type: "number", Required: true, Default: 5},
 			{Name: "Required", Label: "Required", Type: "bool"},
 		},
 	})

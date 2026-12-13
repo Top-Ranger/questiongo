@@ -142,10 +142,26 @@ function applyQuestionDefaults(q) {
   var schema = typeSchemas[q.type];
   if (!schema) { return; }
   schema.fields.forEach(function (f) {
-    if (f.type === "format" && !q.data[f.name]) {
-      q.data[f.name] = defaultFormat();
+    if (q.data[f.name] === undefined || q.data[f.name] === null || q.data[f.name] === "") {
+      if (f.type === "format") {
+        q.data[f.name] = defaultFormat();
+      } else if (f.default !== undefined && f.default !== null && f.default !== "") {
+        q.data[f.name] = f.default;
+      }
     }
   });
+}
+
+function nextQuestionID() {
+  var used = {};
+  if (currentDraft) {
+    currentDraft.pages.forEach(function (p) {
+      p.questions.forEach(function (q) { used[q.id] = true; });
+    });
+  }
+  var n = 1;
+  while (used["q" + n]) { n++; }
+  return "q" + n;
 }
 
 function draftToBundle(d) {
@@ -484,6 +500,7 @@ function renderQuestion(page, q, container) {
   typeSelect.onchange = function () {
     q.type = typeSelect.value;
     q.data = {};
+    applyQuestionDefaults(q);
     scheduleSave();
     renderQuestion(page, q, container);
   };
@@ -547,7 +564,9 @@ function renderPages() {
     Object.keys(typeSchemas).forEach(function (t) { sel.appendChild(el("option", { value: t, text: t })); });
     var btn = el("input", { type: "button", value: "Add question" });
     btn.onclick = function () {
-      p.questions.push({ id: "q" + (p.questions.length + 1), type: sel.value, data: {} });
+      var q = { id: nextQuestionID(), type: sel.value, data: {} };
+      applyQuestionDefaults(q);
+      p.questions.push(q);
       scheduleSave();
       renderPages();
     };

@@ -43,7 +43,7 @@ func init() {
 			{Name: "Min", Label: "Minimum value", Type: "number"},
 			{Name: "Max", Label: "Maximum value", Type: "number"},
 			{Name: "HasStep", Label: "Has step", Type: "bool"},
-			{Name: "Step", Label: "Step size", Type: "number"},
+			{Name: "Step", Label: "Step size", Type: "number", Default: 1},
 			{Name: "IgoreRecordIfLargerThan", Label: "Ignore record if larger than", Type: "bool"},
 			{Name: "IgoreRecordUpperBound", Label: "Upper bound", Type: "number"},
 			{Name: "IgoreRecordIfLowerThan", Label: "Ignore record if lower than", Type: "bool"},
