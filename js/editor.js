@@ -495,7 +495,7 @@ function applyQuestionDefaultsAndRender(page, q, container) {
   renderQuestion(page, q, container);
 }
 
-function renderQuestion(page, q, container) {
+function renderQuestion(page, q, container, pageIndex) {
   applyQuestionDefaults(q);
   q._inputs = {};
   container.innerHTML = "";
@@ -520,7 +520,7 @@ function renderQuestion(page, q, container) {
     q.data = {};
     applyQuestionDefaults(q);
     scheduleSave();
-    renderQuestion(page, q, container);
+    renderQuestion(page, q, container, pageIndex);
   };
   head.appendChild(typeSelect);
   head.appendChild(document.createTextNode(" "));
@@ -546,6 +546,26 @@ function renderQuestion(page, q, container) {
   };
   head.appendChild(up);
   head.appendChild(down);
+  head.appendChild(document.createTextNode(" "));
+  var moveSel = el("select", { title: "Target page" });
+  currentDraft.pages.forEach(function (pp, i) {
+    var o = el("option", { value: i, text: "Page " + (i + 1) });
+    if (i === pageIndex) { o.selected = true; }
+    moveSel.appendChild(o);
+  });
+  var moveBtn = el("input", { type: "button", value: "Move to page" });
+  moveBtn.onclick = function () {
+    var target = parseInt(moveSel.value, 10);
+    var from = page.questions.indexOf(q);
+    if (from >= 0 && target >= 0 && target < currentDraft.pages.length && target !== pageIndex) {
+      page.questions.splice(from, 1);
+      currentDraft.pages[target].questions.push(q);
+      scheduleSave();
+      renderPages();
+    }
+  };
+  head.appendChild(moveSel);
+  head.appendChild(moveBtn);
   head.appendChild(document.createTextNode(" "));
   var rm = el("input", { type: "button", value: "Remove question" });
   rm.onclick = function () {
@@ -619,7 +639,7 @@ function renderPages() {
 
     p.questions.forEach(function (q) {
       var qbox = el("div");
-      renderQuestion(p, q, qbox);
+      renderQuestion(p, q, qbox, pi);
       box.appendChild(qbox);
     });
 
