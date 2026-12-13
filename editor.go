@@ -389,10 +389,10 @@ func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
 	}
 
 	// First pass: validate names, skip junk (dotfiles anywhere, __MACOSX), and
-	// find a single common top-level folder among the remaining entries
+	// anchor root detection on questionnaire.json: if it lives inside a single
+	// top-level folder, that folder is stripped; otherwise files must be at root.
 	names := make([]string, 0, len(zr.File))
 	root := ""
-	rootBroken := false
 	for _, f := range zr.File {
 		name := f.Name
 		if f.FileInfo().IsDir() {
@@ -415,19 +415,11 @@ func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
 			continue
 		}
 		names = append(names, name)
-		if rootBroken {
-			continue
+		if name == "questionnaire.json" {
+			root = ""
+		} else if strings.HasSuffix(name, "/questionnaire.json") {
+			root = strings.TrimSuffix(name, "/questionnaire.json")
 		}
-		if len(segments) == 1 {
-			rootBroken = true // file at zip root: no common folder
-		} else if root == "" {
-			root = segments[0]
-		} else if root != segments[0] {
-			rootBroken = true // more than one top-level entry
-		}
-	}
-	if rootBroken {
-		root = ""
 	}
 
 	total := int64(0)
@@ -451,6 +443,9 @@ func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
 			if name == "" {
 				continue
 			}
+		}
+		if strings.Contains(name, "/") {
+			return nil, fmt.Errorf("unexpected subdirectory in zip: %q (only a single root folder is allowed)", name)
 		}
 		if !editorFilenameRegex.MatchString(name) {
 			return nil, fmt.Errorf("unsafe file name in zip: %q", name)

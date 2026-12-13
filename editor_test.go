@@ -337,6 +337,30 @@ func TestEditorFlow(t *testing.T) {
 		t.Fatal("questionnaire.json must be at bundle root after stripping the folder")
 	}
 
+	// upload: exact user scenario - dir entry + folder with .owner, files, start/end
+	userZip := new(bytes.Buffer)
+	zwu := zip.NewWriter(userZip)
+	zwu.Create("7A8IOS-fsf/")
+	for name, content := range goodBundle() {
+		f, _ := zwu.Create("7A8IOS-fsf/" + name)
+		f.Write([]byte(content))
+	}
+	fo2, _ := zwu.Create("7A8IOS-fsf/.owner")
+	fo2.Write([]byte("alice\n"))
+	zwu.Close()
+	buf.Reset()
+	mw = multipart.NewWriter(&buf)
+	fw, _ = mw.CreateFormFile("zip", "user.zip")
+	fw.Write(userZip.Bytes())
+	mw.Close()
+	r = httptest.NewRequest(http.MethodPost, "/", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	wr = httptest.NewRecorder()
+	editorUploadHandle(wr, r)
+	if resp := decodeResp(t, wr); !resp.OK || resp.Bundle == nil || len(resp.Bundle.Files) != 4 {
+		t.Fatalf("user-style zip should upload with 4 clean files: %+v", resp)
+	}
+
 	// upload: zip with macOS junk (.DS_Store at root, __MACOSX/) plus root folder
 	macZip := new(bytes.Buffer)
 	zwm := zip.NewWriter(macZip)
