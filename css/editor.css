@@ -24,10 +24,13 @@ input.invalid, textarea.invalid, select.invalid {
     white-space: pre-wrap;
 }
 
+/* the pages container (#box-pages) is a .flex-item.odd (lightgrey), so page
+   boxes use the lighter shade to stand out, and question boxes the darker one */
 .page-box {
-    border: 1px solid black;
-    margin: 10px 0;
+    border: 2px solid black;
+    margin: 12px 0;
     padding: 5px 10px 10px 10px;
+    background-color: whitesmoke;
 }
 
 .page-box h2 {
@@ -40,15 +43,7 @@ input.invalid, textarea.invalid, select.invalid {
     border-radius: 4px;
     margin: 10px 0;
     padding: 8px;
-}
-
-/* question boxes alternate the same light/dark grey pair as .flex-item */
-.question-box.odd {
     background-color: lightgrey;
-}
-
-.question-box.even {
-    background-color: whitesmoke;
 }
 
 .question-head {
