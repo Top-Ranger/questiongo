@@ -524,6 +524,29 @@ function renderQuestion(page, q, container) {
   };
   head.appendChild(typeSelect);
   head.appendChild(document.createTextNode(" "));
+  var up = el("input", { type: "button", value: "↑", title: "Move question up" });
+  up.onclick = function () {
+    var i = page.questions.indexOf(q);
+    if (i > 0) {
+      page.questions.splice(i, 1);
+      page.questions.splice(i - 1, 0, q);
+      scheduleSave();
+      renderPages();
+    }
+  };
+  var down = el("input", { type: "button", value: "↓", title: "Move question down" });
+  down.onclick = function () {
+    var i = page.questions.indexOf(q);
+    if (i >= 0 && i < page.questions.length - 1) {
+      page.questions.splice(i, 1);
+      page.questions.splice(i + 1, 0, q);
+      scheduleSave();
+      renderPages();
+    }
+  };
+  head.appendChild(up);
+  head.appendChild(down);
+  head.appendChild(document.createTextNode(" "));
   var rm = el("input", { type: "button", value: "Remove question" });
   rm.onclick = function () {
     page.questions = page.questions.filter(function (x) { return x !== q; });
@@ -561,6 +584,29 @@ function renderPages() {
     rand.onchange = function () { p.random = rand.checked; scheduleSave(); };
     head.appendChild(rand);
     head.appendChild(el("label", { text: " random question order" }));
+    head.appendChild(document.createTextNode(" "));
+    var upPage = el("input", { type: "button", value: "↑", title: "Move page up" });
+    upPage.onclick = function () {
+      var i = currentDraft.pages.indexOf(p);
+      if (i > 0) {
+        currentDraft.pages.splice(i, 1);
+        currentDraft.pages.splice(i - 1, 0, p);
+        scheduleSave();
+        renderPages();
+      }
+    };
+    var downPage = el("input", { type: "button", value: "↓", title: "Move page down" });
+    downPage.onclick = function () {
+      var i = currentDraft.pages.indexOf(p);
+      if (i >= 0 && i < currentDraft.pages.length - 1) {
+        currentDraft.pages.splice(i, 1);
+        currentDraft.pages.splice(i + 1, 0, p);
+        scheduleSave();
+        renderPages();
+      }
+    };
+    head.appendChild(upPage);
+    head.appendChild(downPage);
     head.appendChild(document.createTextNode(" "));
     var rmPage = el("input", { type: "button", value: "Remove page" });
     rmPage.onclick = function () {
