@@ -194,7 +194,7 @@ Like questionnaires themselves, deleted questionnaires are held **in memory**: `
 - Registered next to the other `/editor/*` routes; handled by `editorDeleteHandle` in `editor.go`.
 - Rate limited with the same per-IP token bucket as `/editor/validate` (`editorRateAllow`, 1 req/s, burst 60) as defence in depth; 429 on excess.
 - POST only; auth via `editorRequireAuth`; visibility via `editorVisible` (owner or `EditorAdmin`); id must match `editorFilenameRegex`.
-- **Accident resistance**: the request must carry `confirm` exactly equal to the survey `id`; anything else → 400, nothing touched. Requests serialized by a dedicated mutex.
+- **Accident resistance**: the request must carry `confirm` exactly equal to the survey `id`; anything else → 400, nothing touched. Requests serialized by the same mutex as setmeta (`editorDirLock`), so a setmeta can never interleave with the close/tombstone directory rewrite.
 - Flow: close (if still open) → `DeleteData` → tombstone the directory (chmod dance like setmeta, restore `0555` after) → `reloadQuestionnaires()`.
 
 ### 14.4 Editor UI

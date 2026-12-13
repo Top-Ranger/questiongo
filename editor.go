@@ -225,11 +225,11 @@ func editorRateLimited(rw http.ResponseWriter) {
 	editorWriteJSON(rw, http.StatusTooManyRequests, editorJSONResponse{OK: false, Error: "too many requests"})
 }
 
-// editorSetmetaLock serializes setmeta requests: read → validate → atomic
-// write → reload must not interleave (concurrent requests would race on the
-// chmod dance of writeQuestionnaireJSONAtomic and on the questionnaire.json
-// content itself).
-var editorSetmetaLock sync.Mutex
+// editorDirLock serializes requests that rewrite a committed survey directory
+// (setmeta and delete): read → validate → atomic write/tombstone → reload must
+// not interleave (concurrent requests would race on the chmod dance of
+// writeQuestionnaireJSONAtomic/tombstoneDir and on the questionnaire.json content).
+var editorDirLock sync.Mutex
 
 // editorRequireAuth verifies the editor password of the request.
 // On failure it logs (if enabled) and writes the error response; returns ("", false).
@@ -832,8 +832,8 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	editorSetmetaLock.Lock()
-	defer editorSetmetaLock.Unlock()
+	editorDirLock.Lock()
+	defer editorDirLock.Unlock()
 	id := r.PostFormValue("id")
 	if !editorFilenameRegex.MatchString(id) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
@@ -919,10 +919,6 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true})
 }
 
-// editorDeleteLock serializes delete requests: close → delete answers →
-// tombstone → reload must not interleave with another delete or setmeta.
-var editorDeleteLock sync.Mutex
-
 // editorDeleteHandle permanently deletes a committed survey:
 //  1. the survey is closed (Open=false + reload) so no new answers come in,
 //  2. all current answers are deleted via the datasafe,
@@ -944,8 +940,8 @@ func editorDeleteHandle(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	editorDeleteLock.Lock()
-	defer editorDeleteLock.Unlock()
+	editorDirLock.Lock()
+	defer editorDirLock.Unlock()
 	id := r.PostFormValue("id")
 	if !editorFilenameRegex.MatchString(id) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
