@@ -13,5 +13,6 @@
     "ReloadPasswordsMethod": "plain",
     "ReloadPasswords": [],
     "EditorPasswordsMethod": "plain",
-    "EditorPasswords": ["editor"]
+    "EditorPasswords": ["alice:editor", "bob:editor"],
+    "EditorAdmin": "alice"
  }
