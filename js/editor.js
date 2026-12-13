@@ -747,20 +747,24 @@ function renderCommitted(keys, openMap) {
     tr.appendChild(tdStatus);
 
     var tdActions = el("td");
-    var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
-    open.onclick = function () {
-      var v = isOpen ? "false" : "true";
+    function setOpen(v) {
       authPost("/editor/setmeta", { id: key, open: v }).then(function (j) {
         if (j.ok) {
-          isOpen = !isOpen;
+          isOpen = v === "true";
           statusSpan.textContent = isOpen ? "open" : "closed";
           open.value = isOpen ? "Close now" : "Open now";
+          closeBtn.disabled = isOpen ? false : true;
           setStatus("access-status", "Updated " + key, "ok");
         } else {
           setStatus("access-status", "Error: " + (j.error || (j.errors || []).join("; ")), "error");
         }
       });
-    };
+    }
+    var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
+    open.onclick = function () { setOpen(isOpen ? "false" : "true"); };
+    var closeBtn = el("input", { type: "button", value: "Close this survey" });
+    closeBtn.disabled = !isOpen;
+    closeBtn.onclick = function () { setOpen("false"); };
     var pw = el("input", { type: "button", value: "Results password" });
     pw.onclick = function () {
       var v = window.prompt("New results password for " + key + ":");
@@ -797,7 +801,7 @@ function renderCommitted(keys, openMap) {
         }
       });
     };
-    [open, pw, dup, dl].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
+    [open, closeBtn, pw, dup, dl].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
     tr.appendChild(tdActions);
     tbody.appendChild(tr);
   });
