@@ -747,24 +747,20 @@ function renderCommitted(keys, openMap) {
     tr.appendChild(tdStatus);
 
     var tdActions = el("td");
-    function setOpen(v) {
+    var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
+    open.onclick = function () {
+      var v = isOpen ? "false" : "true";
       authPost("/editor/setmeta", { id: key, open: v }).then(function (j) {
         if (j.ok) {
-          isOpen = v === "true";
+          isOpen = !isOpen;
           statusSpan.textContent = isOpen ? "open" : "closed";
           open.value = isOpen ? "Close now" : "Open now";
-          closeBtn.disabled = isOpen ? false : true;
           setStatus("access-status", "Updated " + key, "ok");
         } else {
           setStatus("access-status", "Error: " + (j.error || (j.errors || []).join("; ")), "error");
         }
       });
-    }
-    var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
-    open.onclick = function () { setOpen(isOpen ? "false" : "true"); };
-    var closeBtn = el("input", { type: "button", value: "Close this survey" });
-    closeBtn.disabled = !isOpen;
-    closeBtn.onclick = function () { setOpen("false"); };
+    };
     var pw = el("input", { type: "button", value: "Results password" });
     pw.onclick = function () {
       var v = window.prompt("New results password for " + key + ":");
@@ -801,7 +797,7 @@ function renderCommitted(keys, openMap) {
         }
       });
     };
-    [open, closeBtn, pw, dup, dl].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
+    [open, pw, dup, dl].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
     tr.appendChild(tdActions);
     tbody.appendChild(tr);
   });
@@ -1013,6 +1009,17 @@ document.addEventListener("DOMContentLoaded", function () {
       currentDraft = null;
       showEditor(false);
     });
+  };
+
+  document.getElementById("btn-close-survey").onclick = function () {
+    readMeta();
+    saveDraft(); // draft stays in localStorage
+    currentDraft = null;
+    showEditor(false);
+    showValidationErrors([]);
+    document.getElementById("commit-success").style.display = "none";
+    setStatus("action-status", "", "");
+    setStatus("access-status", "Editor closed. Draft kept in localStorage - reopen it via 'Load draft'.", "ok");
   };
 
   document.getElementById("btn-download-draft").onclick = function () {
