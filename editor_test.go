@@ -337,6 +337,46 @@ func TestEditorFlow(t *testing.T) {
 		t.Fatal("questionnaire.json must be at bundle root after stripping the folder")
 	}
 
+	// upload: zip with macOS junk (.DS_Store at root, __MACOSX/) plus root folder
+	macZip := new(bytes.Buffer)
+	zwm := zip.NewWriter(macZip)
+	fd0, _ := zwm.Create(".DS_Store")
+	fd0.Write([]byte("junk"))
+	fj, _ := zwm.Create("__MACOSX/._questionnaire.json")
+	fj.Write([]byte("junk"))
+	for name, content := range goodBundle() {
+		f, _ := zwm.Create("MYROOT/" + name)
+		f.Write([]byte(content))
+	}
+	zwm.Close()
+	buf.Reset()
+	mw = multipart.NewWriter(&buf)
+	fw, _ = mw.CreateFormFile("zip", "mac.zip")
+	fw.Write(macZip.Bytes())
+	mw.Close()
+	r = httptest.NewRequest(http.MethodPost, "/", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	wr = httptest.NewRecorder()
+	editorUploadHandle(wr, r)
+	if resp := decodeResp(t, wr); !resp.OK || resp.Bundle == nil || len(resp.Bundle.Files) != 4 {
+		t.Fatalf("macOS-junk zip should upload with 4 clean files: %+v", resp)
+	}
+
+	// upload: .owner present but ignoreowner=false -> rejected
+	buf.Reset()
+	mw = multipart.NewWriter(&buf)
+	fw, _ = mw.CreateFormFile("zip", "folder.zip")
+	fw.Write(folderZip.Bytes())
+	mw.WriteField("ignoreowner", "false")
+	mw.Close()
+	r = httptest.NewRequest(http.MethodPost, "/", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	wr = httptest.NewRecorder()
+	editorUploadHandle(wr, r)
+	if wr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for .owner with ignoreowner=false, got %d", wr.Code)
+	}
+
 	// upload: zip-slip attempt
 	evil := new(bytes.Buffer)
 	zw := zip.NewWriter(evil)

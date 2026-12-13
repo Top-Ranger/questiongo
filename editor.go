@@ -349,7 +349,10 @@ func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "can not read zip"})
 		return
 	}
-	files, err := extractZip(data)
+	// "ignoreowner" defaults to true when absent (easy transfers); only an
+	// explicit "false" makes dotfiles in the zip an error.
+	ignoreDotfiles := r.FormValue("ignoreowner") != "false"
+	files, err := extractZip(data, ignoreDotfiles)
 	if err != nil {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
 		return
@@ -374,8 +377,9 @@ func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
 // extractZip safely extracts a zip from memory: no absolute paths, no "..",
 // caps on file count and total uncompressed size. questionnaire.json must be at
 // the root, optionally inside a single top-level folder (as produced when users
-// zip a whole directory). Dotfiles (e.g. .owner) are ignored.
-func extractZip(data []byte) (map[string]string, error) {
+// zip a whole directory). Dotfiles (e.g. .owner) are stripped if ignoreDotfiles
+// is true, otherwise their presence is an error.
+func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("not a zip file: %s", err.Error())
@@ -384,9 +388,11 @@ func extractZip(data []byte) (map[string]string, error) {
 		return nil, fmt.Errorf("too many files in zip (%d > %d)", len(zr.File), editorMaxZipFiles)
 	}
 
-	// First pass: validate names and find a single common top-level folder
+	// First pass: validate names, skip junk (dotfiles anywhere, __MACOSX), and
+	// find a single common top-level folder among the remaining entries
 	names := make([]string, 0, len(zr.File))
 	root := ""
+	rootBroken := false
 	for _, f := range zr.File {
 		name := f.Name
 		if f.FileInfo().IsDir() {
@@ -395,18 +401,33 @@ func extractZip(data []byte) (map[string]string, error) {
 		if filepath.IsAbs(name) || strings.HasPrefix(name, "/") || strings.Contains(name, "..") || strings.Contains(name, "\\") {
 			return nil, fmt.Errorf("unsafe path in zip: %q", name)
 		}
+		segments := strings.Split(name, "/")
+		junk := false
+		for _, s := range segments {
+			if strings.HasPrefix(s, ".") || s == "__MACOSX" {
+				junk = true
+			}
+		}
+		if junk {
+			if !ignoreDotfiles {
+				return nil, fmt.Errorf("zip contains dotfile %q - enable 'ignore .owner' or remove it", name)
+			}
+			continue
+		}
 		names = append(names, name)
-		parts := strings.SplitN(name, "/", 2)
-		if len(parts) != 2 {
-			root = "" // file at zip root: no common folder
-			break
+		if rootBroken {
+			continue
 		}
-		if root == "" {
-			root = parts[0]
-		} else if root != parts[0] {
-			root = "" // more than one top-level entry
-			break
+		if len(segments) == 1 {
+			rootBroken = true // file at zip root: no common folder
+		} else if root == "" {
+			root = segments[0]
+		} else if root != segments[0] {
+			rootBroken = true // more than one top-level entry
 		}
+	}
+	if rootBroken {
+		root = ""
 	}
 
 	total := int64(0)
@@ -416,14 +437,20 @@ func extractZip(data []byte) (map[string]string, error) {
 			continue
 		}
 		name := f.Name
+		junk := false
+		for _, s := range strings.Split(name, "/") {
+			if strings.HasPrefix(s, ".") || s == "__MACOSX" {
+				junk = true
+			}
+		}
+		if junk {
+			continue // already validated in the first pass
+		}
 		if root != "" {
 			name = strings.TrimPrefix(name, root+"/")
 			if name == "" {
 				continue
 			}
-		}
-		if strings.HasPrefix(name, ".") {
-			continue // dotfiles (e.g. .owner) are server-side metadata, never imported
 		}
 		if !editorFilenameRegex.MatchString(name) {
 			return nil, fmt.Errorf("unsafe file name in zip: %q", name)

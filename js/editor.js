@@ -1036,6 +1036,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (!f) { setStatus("draft-status", "Choose a ZIP file first.", "error"); return; }
     var fd = new FormData();
     fd.append("zip", f);
+    fd.append("ignoreowner", document.getElementById("upload-ignoreowner").checked ? "true" : "false");
     api("/editor/upload", { method: "POST", body: fd }).then(function (j) {
       if (!j.ok || !j.bundle) {
         setStatus("draft-status", "Upload invalid: " + (j.errors || [j.error]).join("; "), "error");
