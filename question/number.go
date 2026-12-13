@@ -37,13 +37,13 @@ func init() {
 	err = registry.RegisterQuestionTypeInfo("number", registry.QuestionTypeInfo{
 		Fields: []registry.QuestionField{
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
-			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
 			{Name: "Required", Label: "Required", Type: "bool"},
 			{Name: "HasMinMax", Label: "Has min/max", Type: "bool"},
-			{Name: "Min", Label: "Minimum", Type: "number"},
-			{Name: "Max", Label: "Maximum", Type: "number"},
+			{Name: "Min", Label: "Minimum value", Type: "number"},
+			{Name: "Max", Label: "Maximum value", Type: "number"},
 			{Name: "HasStep", Label: "Has step", Type: "bool"},
-			{Name: "Step", Label: "Step", Type: "number"},
+			{Name: "Step", Label: "Step size", Type: "number"},
 			{Name: "IgoreRecordIfLargerThan", Label: "Ignore record if larger than", Type: "bool"},
 			{Name: "IgoreRecordUpperBound", Label: "Upper bound", Type: "number"},
 			{Name: "IgoreRecordIfLowerThan", Label: "Ignore record if lower than", Type: "bool"},

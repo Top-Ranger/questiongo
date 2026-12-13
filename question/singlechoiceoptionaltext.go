@@ -39,11 +39,11 @@ func init() {
 			{Name: "Random", Label: "Random order of answers", Type: "bool"},
 			{Name: "Required", Label: "Required", Type: "bool"},
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
-			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
-			{Name: "Answers", Label: "Answers (id, text)", Type: "pairlist", Required: true},
-			{Name: "QuestionOptionalText", Label: "Optional text question", Type: "text"},
-			{Name: "RowsOptionalText", Label: "Rows of optional text", Type: "number"},
-			{Name: "ShowOptionalText", Label: "Show optional text for answer IDs", Type: "stringlist"},
+			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
+			{Name: "Answers", Label: "Answer options", Type: "pairlist", Required: true, Hint: "one per line: id | text, e.g.  a1 | Yes"},
+			{Name: "QuestionOptionalText", Label: "Optional free-text question", Type: "text", Hint: "e.g. Please explain"},
+			{Name: "RowsOptionalText", Label: "Optional text area height (lines)", Type: "number"},
+			{Name: "ShowOptionalText", Label: "Show optional text for these answer IDs", Type: "stringlist", Hint: "one answer id per line, e.g. other"},
 		},
 	})
 	if err != nil {

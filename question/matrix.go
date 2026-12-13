@@ -38,9 +38,9 @@ func init() {
 			{Name: "Random", Label: "Random order", Type: "bool"},
 			{Name: "Required", Label: "Required", Type: "bool"},
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
-			{Name: "Title", Label: "Title", Type: "textarea", Required: true},
-			{Name: "Answers", Label: "Answers (id, text)", Type: "pairlist", Required: true},
-			{Name: "Questions", Label: "Questions (id, text)", Type: "pairlist", Required: true},
+			{Name: "Title", Label: "Matrix title", Type: "textarea", Required: true},
+			{Name: "Answers", Label: "Column answers", Type: "pairlist", Required: true, Hint: "one per line: id | text, e.g.  a1 | Strongly disagree"},
+			{Name: "Questions", Label: "Rows (statements)", Type: "pairlist", Required: true, Hint: "one per line: id | text, e.g.  r1 | The app is easy to use"},
 		},
 	})
 	if err != nil {

@@ -37,7 +37,7 @@ func init() {
 	err = registry.RegisterQuestionTypeInfo("time", registry.QuestionTypeInfo{
 		Fields: []registry.QuestionField{
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
-			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
+			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
 			{Name: "Required", Label: "Required", Type: "bool"},
 		},
 	})

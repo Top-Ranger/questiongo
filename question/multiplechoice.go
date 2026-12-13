@@ -37,8 +37,8 @@ func init() {
 		Fields: []registry.QuestionField{
 			{Name: "Random", Label: "Random order of answers", Type: "bool"},
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
-			{Name: "Question", Label: "Question", Type: "textarea", Required: true},
-			{Name: "Answers", Label: "Answers (id, text)", Type: "pairlist", Required: true},
+			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
+			{Name: "Answers", Label: "Answer options", Type: "pairlist", Required: true, Hint: "one per line: id | text, e.g.  a1 | Yes"},
 		},
 	})
 	if err != nil {

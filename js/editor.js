@@ -115,7 +115,7 @@ function newDraft(slug) {
     meta: {
       Language: languages[0] || "", Contact: "", Open: true,
       Password: "", PasswordMethod: pwMethods[0] || "plain",
-      StartFormat: formats[0] || "markdown", EndFormat: formats[0] || "markdown",
+      StartFormat: defaultFormat(), EndFormat: defaultFormat(),
       startText: "", endText: "",
       ShowProgress: true, AllowBack: true,
       RandomOrderPages: false, DoNotRandomiseFirstNPages: 0, DoNotRandomiseLastNPages: 0
@@ -124,12 +124,16 @@ function newDraft(slug) {
   };
 }
 
+function defaultFormat() {
+  return formats.indexOf("markdown") >= 0 ? "markdown" : (formats[0] || "markdown");
+}
+
 function applyQuestionDefaults(q) {
   var schema = typeSchemas[q.type];
   if (!schema) { return; }
   schema.fields.forEach(function (f) {
     if (f.type === "format" && !q.data[f.name]) {
-      q.data[f.name] = formats[0] || "markdown";
+      q.data[f.name] = defaultFormat();
     }
   });
 }
@@ -264,7 +268,7 @@ function validateDraft(d) {
         var bad = false;
         if (f.required) {
           if (v === undefined || v === null || v === "") { bad = true; }
-          else if (f.type === "pairlist" && (!v.length || v.some(function (p) { return !p[0]; }))) { bad = true; }
+          else if ((f.type === "pairlist" || f.type === "triplelist") && (!v.length || v.some(function (p) { return !p[0]; }))) { bad = true; }
           else if ((f.type === "stringlist" || f.type === "weekdaylist" || f.type === "timelist" || f.type === "datelist") && !v.length) { bad = true; }
           else if ((f.type === "text" || f.type === "textarea") && !String(v).trim()) { bad = true; }
         }
@@ -272,7 +276,7 @@ function validateDraft(d) {
           bad = true;
           errors.push(where + ": field '" + f.label + "' must be an integer");
         }
-        if (f.type === "pairlist" && v) {
+        if ((f.type === "pairlist" || f.type === "triplelist") && v) {
           var ids = {};
           v.forEach(function (pair) {
             if (!pair[0]) { return; }
@@ -369,6 +373,7 @@ function fieldInput(field, value, onChange) {
       return input;
     case "textarea":
       input = el("textarea", { rows: "3" });
+      if (field.hint) { input.placeholder = field.hint; }
       input.value = value || "";
       input.oninput = function () { onChange(input.value); };
       return input;
@@ -403,8 +408,8 @@ function fieldInput(field, value, onChange) {
     case "timelist":
     case "datelist":
       input = el("textarea", { rows: "3" });
-      input.placeholder = field.type === "timelist" ? "HH:MM per line, or notime" :
-                          field.type === "datelist" ? "YYYY-MM-DD per line" : "one entry per line";
+      input.placeholder = field.hint || (field.type === "timelist" ? "HH:MM per line, or notime" :
+                          field.type === "datelist" ? "YYYY-MM-DD per line" : "one entry per line");
       input.value = (value || []).join("\n");
       input.oninput = function () {
         onChange(input.value.split("\n").map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; }));
@@ -412,7 +417,7 @@ function fieldInput(field, value, onChange) {
       return input;
     case "pairlist":
       input = el("textarea", { rows: "4" });
-      input.placeholder = "id | text per line";
+      input.placeholder = field.hint || "one per line: id | text";
       input.value = (value || []).map(function (p) { return p[0] + " | " + (p[1] || ""); }).join("\n");
       input.oninput = function () {
         onChange(input.value.split("\n").filter(function (s) { return s.trim().length > 0; }).map(function (line) {
@@ -421,8 +426,21 @@ function fieldInput(field, value, onChange) {
         }));
       };
       return input;
+    case "triplelist":
+      input = el("textarea", { rows: "4" });
+      input.placeholder = field.hint || "one per line: id | low text | high text";
+      input.value = (value || []).map(function (p) { return [p[0], p[1] || "", p[2] || ""].join(" | "); }).join("\n");
+      input.oninput = function () {
+        onChange(input.value.split("\n").filter(function (s) { return s.trim().length > 0; }).map(function (line) {
+          var parts = line.split("|").map(function (s) { return s.trim(); });
+          while (parts.length < 3) { parts.push(""); }
+          return [parts[0], parts[1], parts.slice(2).join(" | ")];
+        }));
+      };
+      return input;
     default:
       input = el("input", { type: "text" });
+      if (field.hint) { input.placeholder = field.hint; }
       input.value = value || "";
       input.oninput = function () { onChange(input.value); };
       return input;

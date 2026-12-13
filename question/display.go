@@ -32,7 +32,7 @@ func init() {
 	err = registry.RegisterQuestionTypeInfo("display", registry.QuestionTypeInfo{
 		Fields: []registry.QuestionField{
 			{Name: "Format", Label: "Format", Type: "format", Required: true},
-			{Name: "Text", Label: "Text", Type: "textarea", Required: true},
+			{Name: "Text", Label: "Text to display", Type: "textarea", Required: true, Hint: "shown as-is to participants"},
 		},
 	})
 	if err != nil {
