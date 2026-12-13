@@ -518,7 +518,7 @@ function buildZip(files) {
 
 document.addEventListener("DOMContentLoaded", function () {
   var path = window.location.pathname;
-  SERVER_PATH = path.substring(0, path.length - "editor.html".length);
+  SERVER_PATH = path.substring(0, path.length - "editor.html".length).replace(/\/+$/, "");
 
   api("/editor/questiontypes").then(function (j) {
     if (!j.ok) { setStatus("access-status", "Can not load question types"); return; }
