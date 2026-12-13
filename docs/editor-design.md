@@ -35,6 +35,7 @@ endpoint                  method  auth        purpose
 /editor/committed         POST    user+pw     JSON: keys + open state of committed surveys visible to this user (§4.1)
 /editor/load              POST    user+pw     form (id) → bundle of a committed survey as JSON, for "Duplicate as new"
 /editor/setmeta           POST    user+pw     form (id, open|Password|PasswordMethod|Contact) → whitelisted metadata change (§7)
+/editor/delete            POST    user+pw     form (id, confirm=id) → close, delete answers, tombstone key (§14)
 /editor/validate          POST    no          JSON bundle → loader validation errors (no write)
 /editor/upload            POST    no          multipart zip (+ ignoreowner) → validated bundle as JSON, loads as draft only
 /editor/download          POST    user+pw     form (id) → zip of committed survey [zip contains the results-password hash]
@@ -164,6 +165,7 @@ House style: header/footer without logo, alternating grey `.flex-item` boxes (ma
 - Draft download from localStorage is client-side only, no auth, no server-side data.
 - All editor API endpoints are rate-limited per IP (token bucket, 1 req/s with burst 60, bounded tracking of 4096 IPs with scheduled idle purge). Effective limiting assumes the loopback-only deployment sits behind a trusted reverse proxy that overwrites `Forwarded`/`X-Forwarded-For`; failed logins are logged (`LogFailedLogin`) so external banning tools (e.g. gerberos) can act on them.
 - Live validation while editing runs purely client-side; the server-side `/editor/validate` is only called for explicit user actions (validate button, ZIP upload), so the rate limit does not throttle normal editing.
+- `/editor/delete` is rate-limited like the other editor endpoints and additionally requires `confirm == id`, is serialized with setmeta via `editorDirLock`, and drains in-flight answer submissions via `answersLock` before `DeleteData` runs (§14).
 
 ## 13. Verification
 
@@ -187,14 +189,14 @@ Visitors of an old link get a localized "this survey has been deleted" page (404
 
 ### 14.2 In-memory tombstones
 
-Like questionnaires themselves, deleted questionnaires are held **in memory**: `reloadQuestionnaires()` additionally scans `DataFolder` for `.deleted` markers and fills a `deletedQuestionnaires map[string]deletedInfo` (guarded by the same `questionnairesLock`). The old-link handler looks up this map — no disk reads per request, minimal RAM (one small struct per deleted survey).
+Like questionnaires themselves, deleted questionnaires are held **in memory**: `reloadQuestionnaires()` additionally scans `DataFolder` for `.deleted` markers (`loadDeletedQuestionnaires`) and fills a `deletedQuestionnaires map[string]deletedQuestionnaire` (guarded by the same `questionnairesLock`). The old-link handler looks up this map — no disk reads per request, minimal RAM (one small struct per deleted survey).
 
 ### 14.3 Endpoint `POST /editor/delete`
 
 - Registered next to the other `/editor/*` routes; handled by `editorDeleteHandle` in `editor.go`.
 - Rate limited with the same per-IP token bucket as `/editor/validate` (`editorRateAllow`, 1 req/s, burst 60) as defence in depth; 429 on excess.
 - POST only; auth via `editorRequireAuth`; visibility via `editorVisible` (owner or `EditorAdmin`); id must match `editorFilenameRegex`.
-- **Accident resistance**: the request must carry `confirm` exactly equal to the survey `id`; anything else → 400, nothing touched. Requests serialized by the same mutex as setmeta (`editorDirLock`), so a setmeta can never interleave with the close/tombstone directory rewrite.
+- **Accident resistance**: the request must carry `confirm` exactly equal to the survey `id`; anything else → 400, nothing touched. Requests serialized by the same mutex as setmeta (`editorDirLock`), so a setmeta can never interleave with the close/tombstone directory rewrite. Deleting an already deleted survey → 410 (for the admin; for others 403, since the tombstone no longer carries `.owner` to verify ownership).
 - Flow: close (if still open) → `DeleteData` → tombstone the directory (chmod dance like setmeta, restore `0555` after) → `reloadQuestionnaires()`.
 - **No lost-update race with in-flight answers**: `answerHandle` holds `answersLock` (read) from the `Open` check until `SaveData` returns; the delete takes `answersLock` (write) after the close-reload and before `DeleteData`, so it waits for all in-flight submissions and no answer can be written after the answers are deleted.
 
@@ -206,8 +208,8 @@ Like questionnaires themselves, deleted questionnaires are held **in memory**: `
 ### 14.5 Translations
 
 - New `QuestionnaireDeleted` string in `translation.Translation` + `en.json` / `de.json`, used for the old-link page.
-- New editor strings for the delete flow (`EditorDeleteConfirmPrompt`, `EditorDeleteConfirmBtn`, `EditorDeleteCancelled`, `EditorDeleted`, …) in `en.json` / `de.json`.
+- New editor strings for the delete flow (`EditorDeleteTypeKey`, `EditorDeleteConfirmBtn`, `EditorDeleteCancel`, `EditorDeleted`) in `en.json` / `de.json`.
 
 ### 14.6 Tests
 
-`editor_test.go`: delete requires auth; wrong/missing `confirm` → 400 and survey untouched; success path on a fixture survey (answers gone from the datasafe, `questionnaire.json` gone, `.deleted` present, key reserved against re-commit, old link serves the localized deleted message, in-memory tombstone map updated on reload); rate limit → 429.
+`editor_test.go` (`TestEditorDelete`, `TestEditorDeleteWaitsForInFlightAnswers`): delete requires auth (403); non-owner/non-admin → 403; unknown id → 404; wrong/missing `confirm` → 400 with the survey untouched; repeat delete → 410; success path (answers gone from the datasafe, tombstone dir contains only `.deleted`, survey gone from the in-memory map and present in the tombstone map, old link serves the localized deleted page in en and de with 404, answer endpoint rejects with 404, the slug stays reusable with a fresh key, tombstones survive `reloadQuestionnaires()`); and the delete blocks while an answer submission holds `answersLock` and completes after it is released.
