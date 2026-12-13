@@ -258,6 +258,24 @@ function validateDraft(d) {
   } else {
     markInvalid(document.getElementById("meta-password"), false);
   }
+  if (!m.Contact.trim()) {
+    errors.push("Contact must not be empty");
+    markInvalid(document.getElementById("meta-contact"), true);
+  } else {
+    markInvalid(document.getElementById("meta-contact"), false);
+  }
+  if (!m.startText.trim()) {
+    errors.push("Start page must not be empty");
+    markInvalid(document.getElementById("meta-start"), true);
+  } else {
+    markInvalid(document.getElementById("meta-start"), false);
+  }
+  if (!m.endText.trim()) {
+    errors.push("End page must not be empty");
+    markInvalid(document.getElementById("meta-end"), true);
+  } else {
+    markInvalid(document.getElementById("meta-end"), false);
+  }
   if (!m.PasswordMethod) {
     errors.push("Results password method must be set");
     markInvalid(document.getElementById("meta-pwmethod"), true);
@@ -636,7 +654,7 @@ function openDraft(slug) {
 
 /* ---------- committed surveys ---------- */
 
-function renderCommitted(keys) {
+function renderCommitted(keys, openMap) {
   var div = document.getElementById("committed-list");
   div.innerHTML = "";
   if (!keys || keys.length === 0) {
@@ -647,13 +665,23 @@ function renderCommitted(keys) {
   keys.forEach(function (key) {
     var li = document.createElement("li");
     li.appendChild(el("strong", { text: key }));
+    li.appendChild(document.createTextNode(" - status: "));
+    var isOpen = openMap ? !!openMap[key] : true;
+    var statusSpan = el("strong", { text: isOpen ? "open" : "closed" });
+    li.appendChild(statusSpan);
     li.appendChild(document.createTextNode(" "));
-    var open = el("input", { type: "button", value: "Open/Close" });
+    var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
     open.onclick = function () {
-      var v = window.prompt("Set Open (true/false):", "false");
-      if (v === null) { return; }
+      var v = isOpen ? "false" : "true";
       authPost("/editor/setmeta", { id: key, open: v }).then(function (j) {
-        setStatus("access-status", j.ok ? "Updated " + key : ("Error: " + (j.error || (j.errors || []).join("; "))), j.ok ? "ok" : "error");
+        if (j.ok) {
+          isOpen = !isOpen;
+          statusSpan.textContent = isOpen ? "open" : "closed";
+          open.value = isOpen ? "Close now" : "Open now";
+          setStatus("access-status", "Updated " + key, "ok");
+        } else {
+          setStatus("access-status", "Error: " + (j.error || (j.errors || []).join("; ")), "error");
+        }
       });
     };
     var pw = el("input", { type: "button", value: "Results password" });
@@ -807,10 +835,14 @@ document.addEventListener("DOMContentLoaded", function () {
 
   document.getElementById("btn-list-committed").onclick = function () {
     authPost("/editor/committed", {}).then(function (j) {
-      if (!j.ok) { setStatus("access-status", "Error: " + (j.error || "forbidden"), "error"); renderCommitted([]); return; }
+      if (!j.ok) { setStatus("access-status", "Error: " + (j.error || "forbidden"), "error"); renderCommitted([], {}); return; }
       setStatus("access-status", "", "");
-      renderCommitted(j.keys);
+      renderCommitted(j.keys, j.open || {});
     });
+  };
+
+  document.getElementById("btn-dismiss-success").onclick = function () {
+    document.getElementById("commit-success").style.display = "none";
   };
 
   document.getElementById("btn-add-page").onclick = function () {
@@ -888,11 +920,12 @@ document.addEventListener("DOMContentLoaded", function () {
         return;
       }
       setStatus("action-status", "Committed.", "ok");
-      var res = document.getElementById("commit-result");
-      res.style.display = "";
+      var success = document.getElementById("commit-success");
+      success.style.display = "";
       document.getElementById("commit-key").textContent = j.key;
-      var link = document.getElementById("commit-link");
-      link.href = j.url;
+      document.getElementById("commit-url").href = j.url;
+      document.getElementById("commit-results").href = SERVER_PATH + "/results.html";
+      success.scrollIntoView();
       deleteDraft(currentDraft.slug);
       currentDraft = null;
       showEditor(false);

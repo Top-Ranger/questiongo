@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Top-Ranger/questiongo/helper"
@@ -59,17 +58,18 @@ type editorCommitRequest struct {
 }
 
 type editorJSONResponse struct {
-	OK        bool          `json:"ok"`
-	Error     string        `json:"error,omitempty"`
-	Errors    []string      `json:"errors,omitempty"`
-	Key       string        `json:"key,omitempty"`
-	URL       string        `json:"url,omitempty"`
-	Keys      []string      `json:"keys,omitempty"`
-	Bundle    *editorBundle `json:"bundle,omitempty"`
-	Types     interface{}   `json:"types,omitempty"`
-	Formats   []string      `json:"formats,omitempty"`
-	PwMethods []string      `json:"passwordMethods,omitempty"`
-	Languages []string      `json:"languages,omitempty"`
+	OK        bool            `json:"ok"`
+	Error     string          `json:"error,omitempty"`
+	Errors    []string        `json:"errors,omitempty"`
+	Key       string          `json:"key,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	Keys      []string        `json:"keys,omitempty"`
+	Open      map[string]bool `json:"open,omitempty"`
+	Bundle    *editorBundle   `json:"bundle,omitempty"`
+	Types     interface{}     `json:"types,omitempty"`
+	Formats   []string        `json:"formats,omitempty"`
+	PwMethods []string        `json:"passwordMethods,omitempty"`
+	Languages []string        `json:"languages,omitempty"`
 }
 
 type editorTemplateStruct struct {
@@ -197,18 +197,22 @@ func editorCommittedHandle(rw http.ResponseWriter, r *http.Request) {
 	}
 	questionnairesLock.RLock()
 	keys := make([]string, 0, len(questionnaires))
-	for k := range questionnaires {
+	open := make(map[string]bool)
+	for k, q := range questionnaires {
 		keys = append(keys, k)
+		open[k] = q.Open
 	}
 	questionnairesLock.RUnlock()
 	visible := make([]string, 0, len(keys))
+	visibleOpen := make(map[string]bool)
 	for _, k := range keys {
 		if editorVisible(username, k) {
 			visible = append(visible, k)
+			visibleOpen[k] = open[k]
 		}
 	}
 	sort.Strings(visible)
-	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true, Keys: visible})
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true, Keys: visible, Open: visibleOpen})
 }
 
 // editorLoadHandle returns the file bundle of a committed survey (for "Duplicate as new").
@@ -631,7 +635,11 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "field not allowed"})
 			return
 		}
-		doc["Open"], _ = strconv.ParseBool(v)
+		if v != "true" && v != "false" {
+			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "open must be exactly 'true' or 'false'"})
+			return
+		}
+		doc["Open"] = v == "true"
 		changed = true
 	}
 	for _, field := range []string{"Password", "PasswordMethod", "Contact"} {

@@ -261,6 +261,16 @@ func TestEditorFlow(t *testing.T) {
 		t.Fatal("file must be unmodified after failed setmeta")
 	}
 
+	// setmeta: arbitrary open strings rejected, file unmodified
+	w = postForm(t, editorSetmetaHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "open": {"yes"}})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for open=yes, got %d", w.Code)
+	}
+	b3, _ := os.ReadFile(filepath.Join(dir, "data", key, "questionnaire.json"))
+	if string(b2) != string(b3) {
+		t.Fatal("file must be unmodified after rejected open value")
+	}
+
 	// setmeta: bob forbidden
 	w = postForm(t, editorSetmetaHandle, url.Values{"user": {"bob"}, "pw": {"editor"}, "id": {key}, "open": {"true"}})
 	if w.Code != http.StatusForbidden {
