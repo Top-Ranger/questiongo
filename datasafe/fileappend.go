@@ -32,6 +32,7 @@ func init() {
 	fa := &fileAppend{}
 	fa.newPath = make(chan string)
 	fa.data = make(chan []fileAppendResult)
+	fa.deletes = make(chan fileAppendDelete)
 	fa.close = make(chan bool)
 	fa.isClosed = make(chan bool)
 	err := registry.RegisterDataSafe(fa, "fileappend")
@@ -42,6 +43,14 @@ func init() {
 
 type fileAppendResult struct {
 	questionnaireID, questionID, data string
+}
+
+// fileAppendDelete is a deletion request for the worker: drop all buffered
+// (not yet flushed) answers of the questionnaire, remove its directory and
+// report the result on done.
+type fileAppendDelete struct {
+	questionnaireID string
+	done            chan error
 }
 
 type fileAppendResultBuffer []fileAppendResult
@@ -69,6 +78,7 @@ type fileAppend struct {
 	start    sync.Once
 	newPath  chan string
 	data     chan []fileAppendResult
+	deletes  chan fileAppendDelete
 	close    chan bool
 	isClosed chan bool
 }
@@ -134,6 +144,25 @@ func (fa *fileAppend) getSingleDataUnsafeParallel(questionnaireID, questionID st
 	return split, nil
 }
 
+// DeleteData removes all answers of the questionnaire: buffered (not yet
+// flushed) answers are dropped by the worker and its directory is removed.
+func (fa *fileAppend) DeleteData(questionnaireID string) error {
+	fa.mutex.Lock()
+	path := fa.path
+	fa.mutex.Unlock()
+	if path == "" {
+		return fmt.Errorf("fileappend: usage before configuration is used")
+	}
+	req := fileAppendDelete{questionnaireID: questionnaireID, done: make(chan error, 1)}
+	select {
+	case fa.deletes <- req:
+		return <-req.done
+	case <-fa.isClosed:
+		// Worker already shut down, nothing left to delete
+		return nil
+	}
+}
+
 func (fa *fileAppend) FlushAndClose() {
 	select {
 	case fa.close <- true:
@@ -185,6 +214,20 @@ func (fa *fileAppend) fileappendWorker() {
 			workerLock.Lock()
 			buffer = append(buffer, d...)
 			workerLock.Unlock()
+		case d := <-fa.deletes:
+			fa.mutex.Lock()
+			workerLock.Lock()
+			kept := buffer[:0]
+			for i := range buffer {
+				if buffer[i].questionnaireID != d.questionnaireID {
+					kept = append(kept, buffer[i])
+				}
+			}
+			buffer = kept
+			workerLock.Unlock()
+			err := os.RemoveAll(filepath.Join(fa.path, d.questionnaireID))
+			fa.mutex.Unlock()
+			d.done <- err
 		case <-tick.C:
 			flushTries++
 			locked := fa.mutex.TryLock()

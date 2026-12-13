@@ -161,6 +161,46 @@ func (m *mySQL) GetData(questionnaireID string, questionID []string) ([][]string
 	return result, nil
 }
 
+// DeleteData removes all stored answers of the questionnaire in a single transaction.
+func (m *mySQL) DeleteData(questionnaireID string) error {
+	if m.db == nil {
+		return ErrMySQLNotConfigured
+	}
+
+	if len(questionnaireID) > MySQLMaxLengthID {
+		return ErrMySQLIDtooLong
+	}
+
+	tx, err := m.db.Begin()
+	if err != nil {
+		return err
+	}
+
+	successful := false
+
+	defer func() {
+		if !successful {
+			err := tx.Rollback()
+			if err != nil {
+				log.Printf("mysql: can not rollback transaction: %s", err.Error())
+			}
+		}
+	}()
+
+	_, err = tx.Exec("DELETE FROM data WHERE questionnaire=?", questionnaireID)
+	if err != nil {
+		return err
+	}
+
+	err = tx.Commit()
+	if err != nil {
+		return err
+	}
+
+	successful = true
+	return nil
+}
+
 func (m *mySQL) FlushAndClose() {
 	if m.db == nil {
 		return

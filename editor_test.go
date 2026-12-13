@@ -32,11 +32,13 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	_ "github.com/Top-Ranger/questiongo/datasafe"
 	_ "github.com/Top-Ranger/questiongo/format"
 	_ "github.com/Top-Ranger/questiongo/passwordmethods"
 	_ "github.com/Top-Ranger/questiongo/question"
+	"github.com/Top-Ranger/questiongo/registry"
 	"github.com/Top-Ranger/questiongo/translation"
 )
 
@@ -477,6 +479,225 @@ func TestLoadQuestionnaireFromFS(t *testing.T) {
 	}
 	if _, ok := qs["mysurvey"]; !ok {
 		t.Fatalf("expected mysurvey in %v", qs)
+	}
+}
+
+func TestEditorDelete(t *testing.T) {
+	dir := setupEditorTest(t)
+
+	// use the synchronous filesafe so answer deletion is deterministic in the test
+	safe, ok := registry.GetDataSafe("filesafe")
+	if !ok {
+		t.Fatal("filesafe not registered")
+	}
+	if err := safe.LoadConfig([]byte(filepath.Join(dir, "results"))); err != nil {
+		t.Fatal(err)
+	}
+	config.DataSafe = "filesafe"
+
+	// commit two surveys as alice: one English, one German
+	w := postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "deleteme", Files: goodBundle()})
+	resp := decodeResp(t, w)
+	if !resp.OK {
+		t.Fatalf("commit failed: %+v", resp)
+	}
+	key := resp.Key
+
+	deBundle := goodBundle()
+	deBundle["questionnaire.json"] = strings.Replace(deBundle["questionnaire.json"], `"Language": "en"`, `"Language": "de"`, 1)
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "loeschen", Files: deBundle})
+	resp = decodeResp(t, w)
+	if !resp.OK {
+		t.Fatalf("commit failed: %+v", resp)
+	}
+	deKey := resp.Key
+
+	// store an answer for the English survey
+	if err := safe.SaveData(key, []string{"sc1"}, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := safe.GetData(key, []string{"sc1"})
+	if err != nil || len(data) != 1 || len(data[0]) != 1 {
+		t.Fatalf("expected one stored answer, got %v (%v)", data, err)
+	}
+
+	// delete without auth -> 403
+	w = postForm(t, editorDeleteHandle, url.Values{"id": {key}, "confirm": {key}})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without auth, got %d", w.Code)
+	}
+
+	// delete with missing/wrong confirm -> 400, survey untouched
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing confirm, got %d", w.Code)
+	}
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "confirm": {"wrong"}})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for wrong confirm, got %d", w.Code)
+	}
+	questionnairesLock.RLock()
+	_, stillThere := questionnaires[key]
+	questionnairesLock.RUnlock()
+	if !stillThere {
+		t.Fatal("survey must still exist after failed delete attempts")
+	}
+
+	// delete by non-owner non-admin -> 403
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"bob"}, "pw": {"editor"}, "id": {key}, "confirm": {key}})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for bob, got %d", w.Code)
+	}
+
+	// delete unknown id -> 404
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {"ZZZZZZ-nope"}, "confirm": {"ZZZZZZ-nope"}})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown id, got %d", w.Code)
+	}
+
+	// real delete as owner
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "confirm": {key}})
+	if resp := decodeResp(t, w); !resp.OK {
+		t.Fatalf("delete failed: %d %+v", w.Code, resp)
+	}
+
+	// in-memory state: gone from questionnaires, present in tombstones (language kept)
+	questionnairesLock.RLock()
+	_, ok = questionnaires[key]
+	tomb, isDeleted := deletedQuestionnaires[key]
+	questionnairesLock.RUnlock()
+	if ok {
+		t.Fatal("deleted survey must not be in questionnaires map")
+	}
+	if !isDeleted || tomb.Language != "en" {
+		t.Fatalf("tombstone missing or wrong: %v", tomb)
+	}
+
+	// on disk: directory kept (key reserved), only .deleted left
+	surveyDir := filepath.Join(dir, "data", key)
+	fi, err := os.Stat(surveyDir)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("tombstone dir must exist to reserve the key: %v", err)
+	}
+	entries, err := os.ReadDir(surveyDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".deleted" {
+		t.Fatalf("tombstone dir must contain only .deleted, got %v (%v)", entries, err)
+	}
+	marker, _ := os.ReadFile(filepath.Join(surveyDir, ".deleted"))
+	var m deletedMarker
+	if err := json.Unmarshal(marker, &m); err != nil || m.Language != "en" || m.DeletedAt == "" {
+		t.Fatalf("bad tombstone marker: %s (%v)", marker, err)
+	}
+
+	// answers are gone
+	data, err = safe.GetData(key, []string{"sc1"})
+	if err != nil || len(data) != 1 || len(data[0]) != 0 {
+		t.Fatalf("answers must be deleted, got %v (%v)", data, err)
+	}
+
+	// old link shows the localized deleted message with 404
+	w = httptest.NewRecorder()
+	questionnaireHandle(w, httptest.NewRequest(http.MethodGet, "/"+key, nil))
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "deleted") {
+		t.Fatalf("old link must show deleted message with 404, got %d: %.200s", w.Code, w.Body.String())
+	}
+
+	// answering on the deleted survey is rejected
+	w = postForm(t, answerHandle, url.Values{"id": {key}})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("answer on deleted survey must be 404, got %d", w.Code)
+	}
+
+	// deleting again -> 410
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "confirm": {key}})
+	if w.Code != http.StatusGone {
+		t.Fatalf("expected 410 for repeated delete, got %d", w.Code)
+	}
+
+	// the slug itself is reusable (random prefix reserves only the exact key)
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "deleteme", Files: goodBundle()})
+	if resp := decodeResp(t, w); !resp.OK || resp.Key == key {
+		t.Fatalf("reusing the slug must work with a fresh key, got %+v", resp)
+	}
+
+	// German survey: deleted page in German
+	w = postForm(t, editorDeleteHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {deKey}, "confirm": {deKey}})
+	if resp := decodeResp(t, w); !resp.OK {
+		t.Fatalf("delete of de survey failed: %+v", resp)
+	}
+	w = httptest.NewRecorder()
+	questionnaireHandle(w, httptest.NewRequest(http.MethodGet, "/"+deKey, nil))
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "gelöscht") {
+		t.Fatalf("old link must show German deleted message, got %d: %.200s", w.Code, w.Body.String())
+	}
+
+	// reload rebuilds the tombstone map from disk
+	if err := reloadQuestionnaires(); err != nil {
+		t.Fatal(err)
+	}
+	questionnairesLock.RLock()
+	_, isDeleted = deletedQuestionnaires[key]
+	_, isDeletedDe := deletedQuestionnaires[deKey]
+	questionnairesLock.RUnlock()
+	if !isDeleted || !isDeletedDe {
+		t.Fatal("tombstones must survive reload")
+	}
+}
+
+func TestEditorDeleteWaitsForInFlightAnswers(t *testing.T) {
+	dir := setupEditorTest(t)
+
+	safe, ok := registry.GetDataSafe("filesafe")
+	if !ok {
+		t.Fatal("filesafe not registered")
+	}
+	if err := safe.LoadConfig([]byte(filepath.Join(dir, "results"))); err != nil {
+		t.Fatal(err)
+	}
+	config.DataSafe = "filesafe"
+
+	w := postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "race", Files: goodBundle()})
+	resp := decodeResp(t, w)
+	if !resp.OK {
+		t.Fatalf("commit failed: %+v", resp)
+	}
+	key := resp.Key
+
+	// Simulate an answer submission in flight: answerHandle holds answersLock's
+	// read lock from the Open check until SaveData returns. The delete must
+	// block until that lock is released.
+	answersLock.RLock()
+	done := make(chan int, 1)
+	go func() {
+		form := url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "confirm": {key}}
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		editorDeleteHandle(w, r)
+		done <- w.Code
+	}()
+	select {
+	case code := <-done:
+		answersLock.RUnlock()
+		t.Fatalf("delete must wait for in-flight answers, but returned %d", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	answersLock.RUnlock()
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("delete should succeed once the in-flight answer finished, got %d", code)
+	}
+
+	// the survey is tombstoned and its answers are gone
+	questionnairesLock.RLock()
+	_, stillThere := questionnaires[key]
+	_, isDeleted := deletedQuestionnaires[key]
+	questionnairesLock.RUnlock()
+	if stillThere || !isDeleted {
+		t.Fatal("survey must be tombstoned after delete")
+	}
+	data, err := safe.GetData(key, []string{"sc1"})
+	if err != nil || len(data) != 1 || len(data[0]) != 0 {
+		t.Fatalf("answers must be deleted, got %v (%v)", data, err)
 	}
 }
 
