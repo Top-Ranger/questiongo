@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"math/rand"
@@ -77,8 +78,9 @@ type editorJSONResponse struct {
 }
 
 type editorTemplateStruct struct {
-	Translation translation.Translation
-	ServerPath  string
+	Translation      translation.Translation
+	TranslationJSON  template.JS
+	ServerPath       string
 }
 
 // editorSetmetaWhitelist holds the only questionnaire.json fields changeable after commit.
@@ -279,17 +281,60 @@ func editorCleanupTempDirs() {
 
 func editorHandle(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	t := editorTemplateStruct{translation.GetDefaultTranslation(), config.ServerPath}
-	err := editorTemplate.Execute(rw, t)
+	t := translation.GetDefaultTranslation()
+	jsonBytes, err := json.Marshal(t)
+	if err != nil {
+		log.Printf("editor: can not marshal translation: %s", err.Error())
+		jsonBytes = []byte("{}")
+	}
+	tmpl := editorTemplateStruct{t, template.JS(jsonBytes), config.ServerPath}
+	err = editorTemplate.Execute(rw, tmpl)
 	if err != nil {
 		log.Printf("editor: template error: %s", err.Error())
 	}
 }
 
+func translateQuestionTypeInfos(infos []registry.QuestionTypeInfo, t translation.Translation) []registry.QuestionTypeInfo {
+	jsonBytes, err := json.Marshal(t)
+	if err != nil {
+		return infos
+	}
+	var tMap map[string]string
+	if json.Unmarshal(jsonBytes, &tMap) != nil {
+		return infos
+	}
+	lookup := func(key string) string {
+		if v, ok := tMap[key]; ok && v != "" {
+			return v
+		}
+		return ""
+	}
+	out := make([]registry.QuestionTypeInfo, len(infos))
+	for i, info := range infos {
+		out[i] = info
+		tkey := strings.ReplaceAll(info.Name, " ", "_")
+		out[i].DisplayName = lookup("QT_" + tkey)
+		for j, f := range out[i].Fields {
+			out[i].Fields[j].Label = lookup("QF_" + tkey + "_" + f.Name)
+			if out[i].Fields[j].Label == "" {
+				out[i].Fields[j].Label = f.Label
+			}
+			if f.Hint != "" {
+				out[i].Fields[j].Hint = lookup("QH_" + tkey + "_" + f.Name)
+				if out[i].Fields[j].Hint == "" {
+					out[i].Fields[j].Hint = f.Hint
+				}
+			}
+		}
+	}
+	return out
+}
+
 func editorQuestionTypesHandle(rw http.ResponseWriter, r *http.Request) {
+	t := translation.GetDefaultTranslation()
 	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{
 		OK:        true,
-		Types:     registry.GetQuestionTypeInfos(),
+		Types:     translateQuestionTypeInfos(registry.GetQuestionTypeInfos(), t),
 		Formats:   registry.GetFormatTypeNames(),
 		PwMethods: registry.GetPasswordMethodNames(),
 		Languages: translation.GetLanguages(),
