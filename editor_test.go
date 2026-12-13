@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	_ "github.com/Top-Ranger/questiongo/datasafe"
 	_ "github.com/Top-Ranger/questiongo/format"
@@ -426,6 +428,53 @@ func TestEditorFlow(t *testing.T) {
 	questionnairesLock.RUnlock()
 	if !ok {
 		t.Fatal("committed survey not loaded")
+	}
+}
+
+func TestLoadQuestionnaireFromFS(t *testing.T) {
+	setupEditorTest(t)
+	files := goodBundle()
+
+	// in-memory fs.FS
+	mfs := fstest.MapFS{}
+	for name, content := range files {
+		mfs[name] = &fstest.MapFile{Data: []byte(content)}
+	}
+	if _, err := LoadQuestionnaire(mfs, ".", "questionnaire.json", "memfs"); err != nil {
+		t.Fatalf("LoadQuestionnaire on fstest.MapFS failed: %s", err)
+	}
+
+	// zip.Reader as fs.FS (single root folder, stripped with fs.Sub)
+	buf := new(bytes.Buffer)
+	zw := zip.NewWriter(buf)
+	for name, content := range files {
+		f, _ := zw.Create("ROOT/" + name)
+		f.Write([]byte(content))
+	}
+	zw.Close()
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := fs.Sub(zr, "ROOT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadQuestionnaire(sub, ".", "questionnaire.json", "zipfs"); err != nil {
+		t.Fatalf("LoadQuestionnaire on zip fs.Sub failed: %s", err)
+	}
+
+	// LoadAllQuestionnaires on an in-memory fs with one survey folder
+	all := fstest.MapFS{}
+	for name, content := range files {
+		all["data/mysurvey/"+name] = &fstest.MapFile{Data: []byte(content)}
+	}
+	qs, err := LoadAllQuestionnaires(all, "data")
+	if err != nil {
+		t.Fatalf("LoadAllQuestionnaires on MapFS failed: %s", err)
+	}
+	if _, ok := qs["mysurvey"]; !ok {
+		t.Fatalf("expected mysurvey in %v", qs)
 	}
 }
 

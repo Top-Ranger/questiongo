@@ -29,6 +29,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"testing/fstest"
 
 	"github.com/Top-Ranger/questiongo/helper"
 	"github.com/Top-Ranger/questiongo/registry"
@@ -287,9 +288,13 @@ func writeBundleToDir(dir string, files map[string]string) error {
 	return nil
 }
 
-// validateBundleDir runs the production loader against a bundle directory.
-func validateBundleDir(dir, key string) error {
-	_, err := LoadQuestionnaire(dir, filepath.Join(dir, "questionnaire.json"), key)
+// validateBundle runs the production loader against an in-memory bundle.
+func validateBundle(files map[string]string, key string) error {
+	mfs := fstest.MapFS{}
+	for name, content := range files {
+		mfs[name] = &fstest.MapFile{Data: []byte(content)}
+	}
+	_, err := LoadQuestionnaire(mfs, ".", "questionnaire.json", key)
 	return err
 }
 
@@ -307,17 +312,7 @@ func editorValidateHandle(rw http.ResponseWriter, r *http.Request) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "bad request: " + err.Error()})
 		return
 	}
-	dir, err := os.MkdirTemp(config.DataFolder, ".tmp-validate-")
-	if err != nil {
-		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
-		return
-	}
-	defer os.RemoveAll(dir)
-	if err := writeBundleToDir(dir, req.Files); err != nil {
-		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
-		return
-	}
-	if err := validateBundleDir(dir, "validate"); err != nil {
+	if err := validateBundle(req.Files, "validate"); err != nil {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
 		return
 	}
@@ -357,17 +352,7 @@ func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
 		return
 	}
-	dir, err := os.MkdirTemp(config.DataFolder, ".tmp-upload-")
-	if err != nil {
-		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
-		return
-	}
-	defer os.RemoveAll(dir)
-	if err := writeBundleToDir(dir, files); err != nil {
-		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
-		return
-	}
-	if err := validateBundleDir(dir, "upload"); err != nil {
+	if err := validateBundle(files, "upload"); err != nil {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
 		return
 	}
@@ -598,6 +583,10 @@ func editorCommitHandle(rw http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	if err := validateBundle(req.Files, key); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
 	if err := writeBundleToDir(tmpDir, req.Files); err != nil {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
 		return
@@ -607,10 +596,6 @@ func editorCommitHandle(rw http.ResponseWriter, r *http.Request) {
 			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
 			return
 		}
-	}
-	if err := validateBundleDir(tmpDir, key); err != nil {
-		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
-		return
 	}
 
 	finalDir := filepath.Join(config.DataFolder, key)
@@ -718,22 +703,14 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate the full resulting questionnaire on a temp copy before touching the real file
-	tmpDir, err := os.MkdirTemp(config.DataFolder, ".tmp-setmeta-")
+	// Validate the full resulting questionnaire in memory before touching the real file
+	bundle, err := readBundleFromDir(dir)
 	if err != nil {
 		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
 		return
 	}
-	defer os.RemoveAll(tmpDir)
-	if err := copyDir(dir, tmpDir); err != nil {
-		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
-		return
-	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "questionnaire.json"), newJSON, 0644); err != nil {
-		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
-		return
-	}
-	if err := validateBundleDir(tmpDir, id); err != nil {
+	bundle.Files["questionnaire.json"] = string(newJSON)
+	if err := validateBundle(bundle.Files, id); err != nil {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
 		return
 	}

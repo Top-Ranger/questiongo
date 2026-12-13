@@ -23,11 +23,11 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log"
 	"math/rand"
 	"net/http"
-	"os"
-	"path/filepath"
+	pathpkg "path"
 	"strings"
 	"sync"
 
@@ -361,14 +361,15 @@ func (q Questionnaire) SaveData(r *http.Request) error {
 	return err
 }
 
-// LoadQuestionnaire loads a single questionnaire from a file.
-// path must contain the path to the questionnaire folder.
-// file must contain the path to the actual questionnaire json.
+// LoadQuestionnaire loads a single questionnaire from a filesystem.
+// fsys is the filesystem to read from (e.g. os.DirFS, fstest.MapFS or a zip.Reader).
+// path must contain the path to the questionnaire folder inside fsys.
+// file must contain the path to the actual questionnaire json inside fsys.
 // key holds the key of the questionnaire (usually path).
-func LoadQuestionnaire(path, file, key string) (Questionnaire, error) {
+func LoadQuestionnaire(fsys fs.FS, path, file, key string) (Questionnaire, error) {
 	// Load config
 	var q Questionnaire
-	b, err := os.ReadFile(file)
+	b, err := fs.ReadFile(fsys, file)
 	if err != nil {
 		return Questionnaire{}, err
 	}
@@ -405,8 +406,8 @@ func LoadQuestionnaire(path, file, key string) (Questionnaire, error) {
 				return Questionnaire{}, fmt.Errorf("ID %s found twice (%s)", q.Pages[p].Questions[i][0], file)
 			}
 			testID[q.Pages[p].Questions[i][0]] = true
-			pathQ := filepath.Join(path, q.Pages[p].Questions[i][2])
-			b, err = os.ReadFile(pathQ)
+			pathQ := pathpkg.Join(path, q.Pages[p].Questions[i][2])
+			b, err = fs.ReadFile(fsys, pathQ)
 			if err != nil {
 				return Questionnaire{}, fmt.Errorf("can not read file %s: %w (%s)", pathQ, err, file)
 			}
@@ -424,8 +425,8 @@ func LoadQuestionnaire(path, file, key string) (Questionnaire, error) {
 	}
 
 	// Fill cache
-	pathQ := filepath.Join(path, q.Start)
-	b, err = os.ReadFile(pathQ)
+	pathQ := pathpkg.Join(path, q.Start)
+	b, err = fs.ReadFile(fsys, pathQ)
 	if err != nil {
 		return Questionnaire{}, fmt.Errorf("can not read file %s: %w (%s)", pathQ, err, file)
 	}
@@ -444,8 +445,8 @@ func LoadQuestionnaire(path, file, key string) (Questionnaire, error) {
 	questionnaireStartTemplate.Execute(output, td)
 	q.startCache = output.Bytes()
 
-	pathQ = filepath.Join(path, q.End)
-	b, err = os.ReadFile(pathQ)
+	pathQ = pathpkg.Join(path, q.End)
+	b, err = fs.ReadFile(fsys, pathQ)
 	if err != nil {
 		return Questionnaire{}, fmt.Errorf("can not read file %s: %w (%s)", pathQ, err, file)
 	}
@@ -478,13 +479,15 @@ func LoadQuestionnaire(path, file, key string) (Questionnaire, error) {
 	return q, nil
 }
 
-// LoadAllQuestionnaires loads all questionnaires from a folder.
+// LoadAllQuestionnaires loads all questionnaires from a folder in a filesystem.
+// fsys is the filesystem to read from (e.g. os.DirFS(config.DataFolder)).
+// dataPath is the root folder inside fsys.
 // It expects to have each questionnaire in a direct subfolder.
 // The questionnaire definition is in that subfolder in the file 'questionnaire.json'.
-func LoadAllQuestionnaires(dataPath string) (map[string]Questionnaire, error) {
+func LoadAllQuestionnaires(fsys fs.FS, dataPath string) (map[string]Questionnaire, error) {
 	questionnaires := make(map[string]Questionnaire)
 
-	dirs, err := os.ReadDir(config.DataFolder)
+	dirs, err := fs.ReadDir(fsys, dataPath)
 	if err != nil {
 		return nil, err
 	}
@@ -493,15 +496,15 @@ func LoadAllQuestionnaires(dataPath string) (map[string]Questionnaire, error) {
 		if !dirs[i].IsDir() {
 			continue
 		}
-		content, err := os.ReadDir(filepath.Join(config.DataFolder, dirs[i].Name()))
+		content, err := fs.ReadDir(fsys, pathpkg.Join(dataPath, dirs[i].Name()))
 		if err != nil {
 			continue
 		}
 		for j := range content {
 			if content[j].Name() == "questionnaire.json" {
-				q, err := LoadQuestionnaire(filepath.Join(config.DataFolder, dirs[i].Name()), filepath.Join(config.DataFolder, dirs[i].Name(), content[j].Name()), dirs[i].Name())
+				q, err := LoadQuestionnaire(fsys, pathpkg.Join(dataPath, dirs[i].Name()), pathpkg.Join(dataPath, dirs[i].Name(), content[j].Name()), dirs[i].Name())
 				if err != nil {
-					log.Printf("load all questionnaire: Can not load %s: %s", filepath.Join(config.DataFolder, dirs[i].Name(), content[j].Name()), err.Error())
+					log.Printf("load all questionnaire: Can not load %s: %s", pathpkg.Join(dataPath, dirs[i].Name(), content[j].Name()), err.Error())
 					break
 				}
 				questionnaires[dirs[i].Name()] = q
