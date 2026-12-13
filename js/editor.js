@@ -112,6 +112,9 @@ function newDraft(slug) {
 }
 
 function draftToBundle(d) {
+  d.pages.forEach(function (p) {
+    p.questions.forEach(function (question) { applyQuestionDefaults(question); });
+  });
   var q = {
     Password: d.meta.Password,
     PasswordMethod: d.meta.PasswordMethod,
@@ -245,7 +248,18 @@ function fieldInput(field, value, onChange) {
   }
 }
 
+function applyQuestionDefaults(q) {
+  var schema = typeSchemas[q.type];
+  if (!schema) { return; }
+  schema.fields.forEach(function (f) {
+    if (f.type === "format" && !q.data[f.name]) {
+      q.data[f.name] = formats[0] || "markdown";
+    }
+  });
+}
+
 function renderQuestion(page, q, container) {
+  applyQuestionDefaults(q);
   container.innerHTML = "";
   var head = el("div", {});
   head.appendChild(el("label", { text: "ID: " }));
