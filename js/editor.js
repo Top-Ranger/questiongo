@@ -1,6 +1,19 @@
 /* QuestionGo! questionnaire editor - vanilla JS, no dependencies */
 "use strict";
 
+var T = {};
+try {
+  var te = document.getElementById("editor-translations");
+  if (te) { T = JSON.parse(te.textContent); }
+} catch (e) { T = {}; }
+
+function t(key) { return T[key] || key; }
+
+function typeDisplay(typeName) {
+  var schema = typeSchemas[typeName];
+  return (schema && schema.displayName) ? schema.displayName : typeName;
+}
+
 var SERVER_PATH = "";
 var typeSchemas = {};
 var formats = [];
@@ -95,7 +108,7 @@ function renderDraftList() {
   div.innerHTML = "";
   var idx = draftIndex();
   if (idx.length === 0) {
-    div.textContent = "No local drafts.";
+    div.textContent = t("EditorNoDrafts");
     return;
   }
   var ul = document.createElement("ul");
@@ -103,11 +116,11 @@ function renderDraftList() {
     var li = document.createElement("li");
     var b = document.createElement("input");
     b.type = "button";
-    b.value = "Open " + slug;
+    b.value = t("EditorOpenDraft") + " " + slug;
     b.onclick = function () { openDraft(slug); };
     var d = document.createElement("input");
     d.type = "button";
-    d.value = "Delete";
+    d.value = t("EditorDelete");
     d.onclick = function () { deleteDraft(slug); };
     li.appendChild(b);
     li.appendChild(document.createTextNode(" "));
@@ -247,64 +260,64 @@ function validateDraft(d) {
   var m = d.meta;
 
   if (!SLUG_RE.test(d.slug)) {
-    errors.push("Slug must match " + SLUG_RE + " (got '" + d.slug + "')");
+    errors.push(t("ValSlugMatch") + " " + SLUG_RE + " (got '" + d.slug + "')");
     markInvalid(document.getElementById("editor-slug"), true);
   } else {
     markInvalid(document.getElementById("editor-slug"), false);
   }
   if (!m.Password) {
-    errors.push("Results password must not be empty");
+    errors.push(t("ValPasswordEmpty"));
     markInvalid(document.getElementById("meta-password"), true);
   } else {
     markInvalid(document.getElementById("meta-password"), false);
   }
   if (!m.Contact.trim()) {
-    errors.push("Contact must not be empty");
+    errors.push(t("ValContactEmpty"));
     markInvalid(document.getElementById("meta-contact"), true);
   } else {
     markInvalid(document.getElementById("meta-contact"), false);
   }
   if (!m.startText.trim()) {
-    errors.push("Start page must not be empty");
+    errors.push(t("ValStartEmpty"));
     markInvalid(document.getElementById("meta-start"), true);
   } else {
     markInvalid(document.getElementById("meta-start"), false);
   }
   if (!m.endText.trim()) {
-    errors.push("End page must not be empty");
+    errors.push(t("ValEndEmpty"));
     markInvalid(document.getElementById("meta-end"), true);
   } else {
     markInvalid(document.getElementById("meta-end"), false);
   }
   if (!m.PasswordMethod) {
-    errors.push("Results password method must be set");
+    errors.push(t("ValPwMethodEmpty"));
     markInvalid(document.getElementById("meta-pwmethod"), true);
   }
 
   if (!d.pages.length) {
-    errors.push("Survey needs at least one page");
+    errors.push(t("ValNoPages"));
   }
 
   var seenIDs = {};
   d.pages.forEach(function (p, pi) {
     if (!p.questions.length) {
-      errors.push("Page " + (pi + 1) + " has no questions");
+      errors.push(t("ValPageQuestion") + " " + (pi + 1) + " " + t("ValPageNoQuestions"));
     }
     p.questions.forEach(function (q, qi) {
-      var where = "Page " + (pi + 1) + ", question " + (qi + 1) + " (" + (q.id || "no id") + ")";
+      var where = t("ValPageQuestion") + " " + (pi + 1) + ", " + t("ValQuestion") + " " + (qi + 1) + " (" + (q.id || t("ValNoID")) + ")";
       if (!q.id || !ID_RE.test(q.id)) {
-        errors.push(where + ": question ID must match " + ID_RE);
+        errors.push(where + ": " + t("ValIDMatch") + " " + ID_RE);
       } else if (q.id.indexOf("_") >= 0) {
-        errors.push(where + ": question ID must not contain '_'");
+        errors.push(where + ": " + t("ValIDUnderscore"));
       } else if (seenIDs[q.id]) {
-        errors.push(where + ": question ID '" + q.id + "' is used twice");
+        errors.push(where + ": " + t("ValIDDuplicate") + " '" + q.id + "'");
       } else {
         seenIDs[q.id] = true;
       }
 
       var schema = typeSchemas[q.type];
       if (!schema) {
-        errors.push(where + ": unknown question type '" + q.type + "'");
+        errors.push(where + ": " + t("ValUnknownType") + " '" + q.type + "'");
         return;
       }
       schema.fields.forEach(function (f) {
@@ -318,36 +331,36 @@ function validateDraft(d) {
         }
         if (f.type === "number" && v !== undefined && v !== null && v !== "" && !Number.isInteger(Number(v))) {
           bad = true;
-          errors.push(where + ": field '" + f.label + "' must be an integer");
+          errors.push(where + ": field '" + f.label + "' " + t("ValMustBeInteger"));
         }
         if ((f.type === "pairlist" || f.type === "triplelist") && v) {
           var ids = {};
           v.forEach(function (pair) {
             if (!pair[0]) { return; }
-            if (ids[pair[0]]) { errors.push(where + ": duplicate answer/question ID '" + pair[0] + "' in '" + f.label + "'"); }
+            if (ids[pair[0]]) { errors.push(where + ": " + t("ValDuplicateAnswerID") + " '" + pair[0] + "' in '" + f.label + "'"); }
             ids[pair[0]] = true;
           });
         }
         if (f.type === "date" && v && !DATE_RE.test(v)) {
           bad = true;
-          errors.push(where + ": field '" + f.label + "' must be a date (YYYY-MM-DD)");
+          errors.push(where + ": field '" + f.label + "' " + t("ValMustBeDate"));
         }
         if (f.type === "timelist" && v) {
           v.forEach(function (t) {
             if (t !== "notime" && !TIME_RE.test(t)) {
-              errors.push(where + ": invalid time '" + t + "' in '" + f.label + "' (use HH:MM or notime)");
+              errors.push(where + ": " + t("ValInvalidTime") + " '" + t + "' in '" + f.label + "' (" + t("PhTimeList") + ")");
             }
           });
         }
         if (f.type === "datelist" && v) {
           v.forEach(function (t) {
             if (!DATE_RE.test(t)) {
-              errors.push(where + ": invalid date '" + t + "' in '" + f.label + "' (use YYYY-MM-DD)");
+              errors.push(where + ": " + t("ValInvalidDate") + " '" + t + "' in '" + f.label + "' (" + t("PhDateList") + ")");
             }
           });
         }
         if (f.required && bad && errors.indexOf(where + ": required field '" + f.label + "' is empty/invalid") < 0) {
-          errors.push(where + ": required field '" + f.label + "' is empty/invalid");
+          errors.push(where + ": " + t("ValRequiredField") + " '" + f.label + "'");
         }
         if (q._inputs && q._inputs[f.name]) {
           markInvalid(q._inputs[f.name], bad);
@@ -356,19 +369,19 @@ function validateDraft(d) {
 
       if (q.type === "range") {
         var mn = Number(q.data.Min), mx = Number(q.data.Max), st = Number(q.data.Step);
-        if (!(mn <= mx)) { errors.push(where + ": Min must be <= Max"); }
-        if (!(st >= 1)) { errors.push(where + ": Step must be >= 1"); }
+        if (!(mn <= mx)) { errors.push(where + ": " + t("ValMinMax")); }
+        if (!(st >= 1)) { errors.push(where + ": " + t("ValStepMin")); }
       }
       if (q.type === "appointment") {
         var fd = q.data.FirstDate, ld = q.data.LastDate;
         if (DATE_RE.test(fd) && DATE_RE.test(ld) && ld < fd) {
-          errors.push(where + ": LastDate must not be before FirstDate");
+          errors.push(where + ": " + t("ValLastBeforeFirst"));
         }
         if (q.data.Days && !q.data.Days.length) {
-          errors.push(where + ": at least one allowed weekday is required");
+          errors.push(where + ": " + t("ValWeekdayRequired"));
         }
         if (q.data.Time && !q.data.Time.length) {
-          errors.push(where + ": at least one time is required");
+          errors.push(where + ": " + t("ValTimeRequired"));
         }
       }
     });
@@ -452,8 +465,8 @@ function fieldInput(field, value, onChange) {
     case "timelist":
     case "datelist":
       input = el("textarea", { rows: "3" });
-      input.placeholder = field.hint || (field.type === "timelist" ? "HH:MM per line, or notime" :
-                          field.type === "datelist" ? "YYYY-MM-DD per line" : "one entry per line");
+      input.placeholder = field.hint || (field.type === "timelist" ? t("PhTimeList") :
+                          field.type === "datelist" ? t("PhDateList") : t("PhStringList"));
       input.value = (value || []).join("\n");
       input.oninput = function () {
         onChange(input.value.split("\n").map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; }));
@@ -461,7 +474,7 @@ function fieldInput(field, value, onChange) {
       return input;
     case "pairlist":
       input = el("textarea", { rows: "4" });
-      input.placeholder = field.hint || "one per line: id | text";
+      input.placeholder = field.hint || t("PhPairList");
       input.value = (value || []).map(function (p) { return p[0] + " | " + (p[1] || ""); }).join("\n");
       input.oninput = function () {
         onChange(input.value.split("\n").filter(function (s) { return s.trim().length > 0; }).map(function (line) {
@@ -472,7 +485,7 @@ function fieldInput(field, value, onChange) {
       return input;
     case "triplelist":
       input = el("textarea", { rows: "4" });
-      input.placeholder = field.hint || "one per line: id | low text | high text";
+      input.placeholder = field.hint || t("PhTripleList");
       input.value = (value || []).map(function (p) { return [p[0], p[1] || "", p[2] || ""].join(" | "); }).join("\n");
       input.oninput = function () {
         onChange(input.value.split("\n").filter(function (s) { return s.trim().length > 0; }).map(function (line) {
@@ -501,17 +514,17 @@ function renderQuestion(page, q, container, pageIndex) {
   container.innerHTML = "";
   container.className = "question-box";
   var head = el("div", { "class": "question-head" });
-  head.appendChild(el("span", { "class": "qtype-badge", text: q.type }));
+  head.appendChild(el("span", { "class": "qtype-badge", text: typeDisplay(q.type) }));
   head.appendChild(document.createTextNode(" "));
-  head.appendChild(el("label", { text: "ID: ", "class": "req" }));
+  head.appendChild(el("label", { text: t("EditorID") + ": ", "class": "req" }));
   var idInput = el("input", { type: "text", value: q.id, pattern: "[A-Za-z0-9-]+", style: "width:10em" });
   idInput.oninput = function () { q.id = idInput.value.trim(); scheduleSave(); };
   head.appendChild(idInput);
   head.appendChild(document.createTextNode(" "));
-  head.appendChild(el("label", { text: "Change type: " }));
+  head.appendChild(el("label", { text: t("EditorChangeType") + ": " }));
   var typeSelect = el("select");
   Object.keys(typeSchemas).forEach(function (t) {
-    var o = el("option", { value: t, text: t });
+    var o = el("option", { value: t, text: typeDisplay(t) });
     if (t === q.type) { o.selected = true; }
     typeSelect.appendChild(o);
   });
@@ -524,7 +537,7 @@ function renderQuestion(page, q, container, pageIndex) {
   };
   head.appendChild(typeSelect);
   head.appendChild(document.createTextNode(" "));
-  var up = el("input", { type: "button", value: "↑", title: "Move question up" });
+  var up = el("input", { type: "button", value: "↑", title: t("EditorMoveUp") });
   up.onclick = function () {
     var i = page.questions.indexOf(q);
     if (i > 0) {
@@ -534,7 +547,7 @@ function renderQuestion(page, q, container, pageIndex) {
       renderPages();
     }
   };
-  var down = el("input", { type: "button", value: "↓", title: "Move question down" });
+  var down = el("input", { type: "button", value: "↓", title: t("EditorMoveDown") });
   down.onclick = function () {
     var i = page.questions.indexOf(q);
     if (i >= 0 && i < page.questions.length - 1) {
@@ -547,13 +560,13 @@ function renderQuestion(page, q, container, pageIndex) {
   head.appendChild(up);
   head.appendChild(down);
   head.appendChild(document.createTextNode(" "));
-  var moveSel = el("select", { title: "Target page" });
+  var moveSel = el("select", { title: t("EditorPage") });
   currentDraft.pages.forEach(function (pp, i) {
-    var o = el("option", { value: i, text: "Page " + (i + 1) });
+    var o = el("option", { value: i, text: t("EditorPage") + " " + (i + 1) });
     if (i === pageIndex) { o.selected = true; }
     moveSel.appendChild(o);
   });
-  var moveBtn = el("input", { type: "button", value: "Move to page" });
+  var moveBtn = el("input", { type: "button", value: t("EditorMoveToPage") });
   moveBtn.onclick = function () {
     var target = parseInt(moveSel.value, 10);
     var from = page.questions.indexOf(q);
@@ -567,7 +580,7 @@ function renderQuestion(page, q, container, pageIndex) {
   head.appendChild(moveSel);
   head.appendChild(moveBtn);
   head.appendChild(document.createTextNode(" "));
-  var rm = el("input", { type: "button", value: "Remove question" });
+  var rm = el("input", { type: "button", value: t("EditorRemoveQuestion") });
   rm.onclick = function () {
     page.questions = page.questions.filter(function (x) { return x !== q; });
     scheduleSave();
@@ -597,15 +610,15 @@ function renderPages() {
   if (!currentDraft) { return; }
   currentDraft.pages.forEach(function (p, pi) {
     var box = el("div", { "class": "page-box" });
-    box.appendChild(el("h2", { text: "Page " + (pi + 1) }));
+    box.appendChild(el("h2", { text: t("EditorPage") + " " + (pi + 1) }));
     var head = el("p");
     var rand = el("input", { type: "checkbox" });
     rand.checked = p.random;
     rand.onchange = function () { p.random = rand.checked; scheduleSave(); };
     head.appendChild(rand);
-    head.appendChild(el("label", { text: " random question order" }));
+    head.appendChild(el("label", { text: " " + t("EditorRandomOrder") }));
     head.appendChild(document.createTextNode(" "));
-    var upPage = el("input", { type: "button", value: "↑", title: "Move page up" });
+    var upPage = el("input", { type: "button", value: "↑", title: t("EditorMoveUp") });
     upPage.onclick = function () {
       var i = currentDraft.pages.indexOf(p);
       if (i > 0) {
@@ -615,7 +628,7 @@ function renderPages() {
         renderPages();
       }
     };
-    var downPage = el("input", { type: "button", value: "↓", title: "Move page down" });
+    var downPage = el("input", { type: "button", value: "↓", title: t("EditorMoveDown") });
     downPage.onclick = function () {
       var i = currentDraft.pages.indexOf(p);
       if (i >= 0 && i < currentDraft.pages.length - 1) {
@@ -628,7 +641,7 @@ function renderPages() {
     head.appendChild(upPage);
     head.appendChild(downPage);
     head.appendChild(document.createTextNode(" "));
-    var rmPage = el("input", { type: "button", value: "Remove page" });
+    var rmPage = el("input", { type: "button", value: t("EditorRemovePage") });
     rmPage.onclick = function () {
       currentDraft.pages = currentDraft.pages.filter(function (x) { return x !== p; });
       scheduleSave();
@@ -645,8 +658,8 @@ function renderPages() {
 
     var addQ = el("p", { "class": "add-question" });
     var sel = el("select");
-    Object.keys(typeSchemas).forEach(function (t) { sel.appendChild(el("option", { value: t, text: t })); });
-    var btn = el("input", { type: "button", value: "Add question" });
+    Object.keys(typeSchemas).forEach(function (t) { sel.appendChild(el("option", { value: t, text: typeDisplay(t) })); });
+    var btn = el("input", { type: "button", value: t("EditorAddQuestion") });
     btn.onclick = function () {
       var q = { id: nextQuestionID(), type: sel.value, data: {} };
       applyQuestionDefaults(q);
@@ -710,12 +723,12 @@ function showEditor(show) {
 
 function openDraft(slug) {
   var d = loadDraft(slug);
-  if (!d) { setStatus("access-status", "No draft with slug " + slug, "error"); return; }
+  if (!d) { setStatus("access-status", t("EditorNoDraftWithSlug") + " " + slug, "error"); return; }
   currentDraft = d;
   renderMeta();
   renderPages();
   showEditor(true);
-  setStatus("access-status", "Draft " + slug + " loaded (autosaved to localStorage).", "ok");
+  setStatus("access-status", slug + " " + t("EditorDraftLoaded"), "ok");
 }
 
 /* ---------- committed surveys ---------- */
@@ -724,13 +737,13 @@ function renderCommitted(keys, openMap) {
   var div = document.getElementById("committed-list");
   div.innerHTML = "";
   if (!keys || keys.length === 0) {
-    div.textContent = "No committed surveys visible for this user.";
+    div.textContent = t("EditorNoCommitted");
     return;
   }
   var table = el("table", { style: "width:100%" });
   var thead = el("thead");
   var hr = el("tr");
-  ["Survey", "Status", "Actions"].forEach(function (h) { hr.appendChild(el("th", { text: h })); });
+  [t("EditorTableSurvey"), t("EditorTableStatus"), t("EditorTableActions")].forEach(function (h) { hr.appendChild(el("th", { text: h })); });
   thead.appendChild(hr);
   table.appendChild(thead);
   var tbody = el("tbody");
@@ -742,48 +755,48 @@ function renderCommitted(keys, openMap) {
 
     var isOpen = openMap ? !!openMap[key] : true;
     var tdStatus = el("td");
-    var statusSpan = el("strong", { text: isOpen ? "open" : "closed" });
+    var statusSpan = el("strong", { text: isOpen ? t("EditorStatusOpen") : t("EditorStatusClosed") });
     tdStatus.appendChild(statusSpan);
     tr.appendChild(tdStatus);
 
     var tdActions = el("td");
-    var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
+    var open = el("input", { type: "button", value: isOpen ? t("EditorCloseNow") : t("EditorOpenNow") });
     open.onclick = function () {
       var v = isOpen ? "false" : "true";
       authPost("/editor/setmeta", { id: key, open: v }).then(function (j) {
         if (j.ok) {
           isOpen = !isOpen;
-          statusSpan.textContent = isOpen ? "open" : "closed";
-          open.value = isOpen ? "Close now" : "Open now";
-          setStatus("access-status", "Updated " + key, "ok");
+          statusSpan.textContent = isOpen ? t("EditorStatusOpen") : t("EditorStatusClosed");
+          open.value = isOpen ? t("EditorCloseNow") : t("EditorOpenNow");
+          setStatus("access-status", t("EditorUpdated") + " " + key, "ok");
         } else {
-          setStatus("access-status", "Error: " + (j.error || (j.errors || []).join("; ")), "error");
+          setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || (j.errors || []).join("; ")), "error");
         }
       });
     };
-    var pw = el("input", { type: "button", value: "Results password" });
+    var pw = el("input", { type: "button", value: t("EditorResultsPasswordBtn") });
     pw.onclick = function () {
-      var v = window.prompt("New results password for " + key + ":");
+      var v = window.prompt(t("EditorNewPasswordPrompt") + " " + key + ":");
       if (v === null) { return; }
       authPost("/editor/setmeta", { id: key, Password: v }).then(function (j) {
-        setStatus("access-status", j.ok ? "Password updated for " + key : ("Error: " + (j.error || (j.errors || []).join("; "))), j.ok ? "ok" : "error");
+        setStatus("access-status", j.ok ? t("EditorPasswordUpdated") + " " + key : (t("EditorErrorPrefix") + ": " + (j.error || (j.errors || []).join("; "))), j.ok ? "ok" : "error");
       });
     };
-    var dup = el("input", { type: "button", value: "Duplicate as new" });
+    var dup = el("input", { type: "button", value: t("EditorDuplicate") });
     dup.onclick = function () {
       authPost("/editor/load", { id: key }).then(function (j) {
-        if (!j.ok || !j.bundle) { setStatus("access-status", "Error: " + (j.error || "load failed"), "error"); return; }
-        var slug = window.prompt("Slug for the new survey:", "copy-of-" + key.toLowerCase().replace(/[^a-z0-9-]/g, ""));
+        if (!j.ok || !j.bundle) { setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || t("EditorLoadFailed")), "error"); return; }
+        var slug = window.prompt(t("EditorSlugForNew") + ":", "copy-of-" + key.toLowerCase().replace(/[^a-z0-9-]/g, ""));
         if (!slug) { return; }
         currentDraft = bundleToDraft(slug, j.bundle);
         renderMeta();
         renderPages();
         showEditor(true);
         saveDraft();
-        setStatus("access-status", "Duplicated " + key + " into draft " + slug + " (not committed yet).", "ok");
+        setStatus("access-status", key + " " + t("EditorDuplicated") + " " + slug + " (not committed yet).", "ok");
       });
     };
-    var dl = el("input", { type: "button", value: "Download ZIP" });
+    var dl = el("input", { type: "button", value: t("EditorDownloadZip") });
     dl.onclick = function () {
       authPost("/editor/download", { id: key }).then(function (j) {
         if (j._blob) {
@@ -793,7 +806,7 @@ function renderCommitted(keys, openMap) {
           a.click();
           URL.revokeObjectURL(a.href);
         } else {
-          setStatus("access-status", "Error: " + (j.error || "download failed"), "error");
+          setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || t("EditorDownloadFailed")), "error");
         }
       });
     };
@@ -873,7 +886,7 @@ document.addEventListener("DOMContentLoaded", function () {
   SERVER_PATH = path.substring(0, path.length - "editor.html".length).replace(/\/+$/, "");
 
   api("/editor/questiontypes").then(function (j) {
-    if (!j.ok) { setStatus("access-status", "Can not load question types", "error"); return; }
+    if (!j.ok) { setStatus("access-status", t("EditorCanNotLoadTypes"), "error"); return; }
     formats = j.formats || [];
     pwMethods = j.passwordMethods || [];
     languages = j.languages || [];
@@ -898,13 +911,13 @@ document.addEventListener("DOMContentLoaded", function () {
 
   document.getElementById("btn-new").onclick = function () {
     var slug = document.getElementById("editor-slug").value.trim();
-    if (!SLUG_RE.test(slug)) { setStatus("access-status", "Invalid slug (lowercase [a-z0-9-], start with letter/digit, max 64 chars)", "error"); return; }
+    if (!SLUG_RE.test(slug)) { setStatus("access-status", t("EditorInvalidSlug"), "error"); return; }
     currentDraft = newDraft(slug);
     renderMeta();
     renderPages();
     showEditor(true);
     saveDraft();
-    setStatus("access-status", "New draft " + slug + " created.", "ok");
+    setStatus("access-status", slug + " " + t("EditorNewDraftCreated"), "ok");
   };
 
   document.getElementById("btn-load-draft").onclick = function () {
@@ -914,7 +927,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
   document.getElementById("btn-list-committed").onclick = function () {
     authPost("/editor/committed", {}).then(function (j) {
-      if (!j.ok) { setStatus("access-status", "Error: " + (j.error || "forbidden"), "error"); renderCommitted([], {}); return; }
+      if (!j.ok) { setStatus("access-status", t("EditorErrorPrefix") + ": " + (j.error || t("EditorForbidden")), "error"); renderCommitted([], {}); return; }
       setStatus("access-status", "", "");
       renderCommitted(j.keys, j.open || {});
     });
@@ -957,7 +970,7 @@ document.addEventListener("DOMContentLoaded", function () {
     var errors = validateDraft(currentDraft);
     showValidationErrors(errors);
     if (errors.length) {
-      setStatus("action-status", errors.length + " validation error(s) - not sent to server.", "error");
+      setStatus("action-status", errors.length + " " + t("EditorValidationErrors"), "error");
       return;
     }
     var bundle = draftToBundle(currentDraft);
@@ -967,11 +980,11 @@ document.addEventListener("DOMContentLoaded", function () {
       body: JSON.stringify(bundle)
     }).then(function (j) {
       if (j.ok) {
-        setStatus("action-status", "Valid (client and server).", "ok");
+        setStatus("action-status", t("EditorValid"), "ok");
       } else {
         var errs = j.errors || [j.error];
         showValidationErrors(errs);
-        setStatus("action-status", "Server validation failed.", "error");
+        setStatus("action-status", t("EditorServerValidationFail"), "error");
       }
     });
   };
@@ -983,7 +996,7 @@ document.addEventListener("DOMContentLoaded", function () {
     var errors = validateDraft(currentDraft);
     showValidationErrors(errors);
     if (errors.length) {
-      setStatus("action-status", "Fix the " + errors.length + " validation error(s) before committing.", "error");
+      setStatus("action-status", t("EditorFixErrorsBeforeCommit") + " " + errors.length + " " + t("EditorValidationErrors"), "error");
       return;
     }
     var bundle = draftToBundle(currentDraft);
@@ -995,10 +1008,10 @@ document.addEventListener("DOMContentLoaded", function () {
       if (!j.ok) {
         var errs = j.errors || [j.error];
         showValidationErrors(errs);
-        setStatus("action-status", "Commit failed: " + errs.join("; "), "error");
+        setStatus("action-status", t("EditorCommitFailed") + ": " + errs.join("; "), "error");
         return;
       }
-      setStatus("action-status", "Committed.", "ok");
+      setStatus("action-status", t("EditorCommitted"), "ok");
       var success = document.getElementById("commit-success");
       success.style.display = "";
       document.getElementById("commit-key").textContent = j.key;
@@ -1019,16 +1032,16 @@ document.addEventListener("DOMContentLoaded", function () {
     showValidationErrors([]);
     document.getElementById("commit-success").style.display = "none";
     setStatus("action-status", "", "");
-    setStatus("access-status", "Editor closed. Draft kept in localStorage - reopen it via 'Load draft'.", "ok");
+    setStatus("access-status", t("EditorClosed"), "ok");
   };
 
   document.getElementById("btn-download-draft").onclick = function () {
     readMeta();
-    if (!currentDraft) { setStatus("draft-status", "No draft open.", "error"); return; }
+    if (!currentDraft) { setStatus("draft-status", t("EditorNoDraftOpen"), "error"); return; }
     var errors = validateDraft(currentDraft);
     if (errors.length) {
       showValidationErrors(errors);
-      setStatus("draft-status", "Draft has " + errors.length + " validation error(s) - downloaded anyway.", "error");
+      setStatus("draft-status", errors.length + " " + t("EditorDraftHasErrors"), "error");
     } else {
       setStatus("draft-status", "", "");
     }
@@ -1039,23 +1052,23 @@ document.addEventListener("DOMContentLoaded", function () {
     a.download = currentDraft.slug + ".zip";
     a.click();
     URL.revokeObjectURL(a.href);
-    if (!errors.length) { setStatus("draft-status", "Draft downloaded as ZIP (no server involved).", "ok"); }
+    if (!errors.length) { setStatus("draft-status", t("EditorDraftDownloaded"), "ok"); }
   };
 
   document.getElementById("btn-upload").onclick = function () {
     var f = document.getElementById("upload-zip").files[0];
-    if (!f) { setStatus("draft-status", "Choose a ZIP file first.", "error"); return; }
+    if (!f) { setStatus("draft-status", t("EditorChooseZipFirst"), "error"); return; }
     var fd = new FormData();
     fd.append("zip", f);
     fd.append("ignoreowner", document.getElementById("upload-ignoreowner").checked ? "true" : "false");
     api("/editor/upload", { method: "POST", body: fd }).then(function (j) {
       if (!j.ok || !j.bundle) {
-        setStatus("draft-status", "Upload invalid: " + (j.errors || [j.error]).join("; "), "error");
+        setStatus("draft-status", t("EditorUploadInvalid") + ": " + (j.errors || [j.error]).join("; "), "error");
         return;
       }
-      var slug = window.prompt("Slug for the uploaded survey:", "uploaded-survey");
+      var slug = window.prompt(t("EditorSlugForUploaded") + ":", "uploaded-survey");
       if (!slug) { return; }
-      if (!SLUG_RE.test(slug)) { setStatus("draft-status", "Invalid slug", "error"); return; }
+      if (!SLUG_RE.test(slug)) { setStatus("draft-status", t("EditorInvalidSlug"), "error"); return; }
       currentDraft = bundleToDraft(slug, j.bundle);
       renderMeta();
       renderPages();
@@ -1063,7 +1076,7 @@ document.addEventListener("DOMContentLoaded", function () {
       saveDraft();
       var errors = validateDraft(currentDraft);
       showValidationErrors(errors);
-      setStatus("draft-status", "ZIP validated by server and loaded as draft " + slug + " (not committed).", "ok");
+      setStatus("draft-status", t("EditorZipLoaded") + " " + slug + " (not committed).", "ok");
     });
   };
 });

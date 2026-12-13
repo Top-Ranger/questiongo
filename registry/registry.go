@@ -60,8 +60,9 @@ type QuestionField struct {
 
 // QuestionTypeInfo describes a question type for the editor UI.
 type QuestionTypeInfo struct {
-	Name   string          `json:"name"`
-	Fields []QuestionField `json:"fields"`
+	Name        string          `json:"name"`
+	DisplayName string          `json:"displayName,omitempty"`
+	Fields      []QuestionField `json:"fields"`
 }
 
 // Question represents a single question.

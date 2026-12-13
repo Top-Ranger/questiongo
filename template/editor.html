@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="{{.ServerPath}}/css/editor.css">
   <link rel="icon" type="image/vnd.microsoft.icon" href="{{.ServerPath}}/static/favicon.ico">
   <link rel="icon" type="image/svg+xml" href="{{.ServerPath}}/static/Logo.svg" sizes="any">
+  <script id="editor-translations" type="application/json">{{.TranslationJSON}}</script>
   <script src="{{.ServerPath}}/js/editor.js"></script>
 </head>
 
@@ -24,70 +25,70 @@
 
   <div class="flex-container">
     <div class="flex-item even" id="commit-success" style="display:none">
-      <h2>Survey committed successfully</h2>
-      <p>Your survey is now live at <a id="commit-url" href="#"><strong id="commit-key"></strong></a>.</p>
-      <p>Results page (password protected): <a id="commit-results" href="#">results.html</a></p>
-      <p><input type="button" id="btn-dismiss-success" value="Dismiss"></p>
+      <h2>{{.Translation.EditorCommitSuccess}}</h2>
+      <p>{{.Translation.EditorCommitSuccessLive}} <a id="commit-url" href="#"><strong id="commit-key"></strong></a>.</p>
+      <p>{{.Translation.EditorCommitSuccessResults}}: <a id="commit-results" href="#">results.html</a></p>
+      <p><input type="button" id="btn-dismiss-success" value="{{.Translation.EditorDismiss}}"></p>
     </div>
 
     <div class="flex-item even" id="box-access">
-      <h2>Editor access</h2>
-      <p><label for="editor-user">Username:</label> <input id="editor-user" type="text" maxlength="100" placeholder="e.g. alice">
-         <label for="editor-pw">Editor password:</label> <input id="editor-pw" type="password" maxlength="500"></p>
-      <p><label for="editor-slug" class="req">Survey slug (lowercase, e.g. my-survey):</label> <input id="editor-slug" type="text" maxlength="64" pattern="[a-z0-9-]+"></p>
+      <h2>{{.Translation.EditorAccess}}</h2>
+      <p><label for="editor-user">{{.Translation.EditorUsername}}:</label> <input id="editor-user" type="text" maxlength="100" placeholder="{{.Translation.EditorExampleUser}}">
+         <label for="editor-pw">{{.Translation.EditorPassword}}:</label> <input id="editor-pw" type="password" maxlength="500"></p>
+      <p><label for="editor-slug" class="req">{{.Translation.EditorSurveySlug}}:</label> <input id="editor-slug" type="text" maxlength="64" pattern="[a-z0-9-]+"></p>
       <p>
-        <input type="button" id="btn-new" value="New survey">
-        <input type="button" id="btn-load-draft" value="Load draft">
-        <input type="button" id="btn-list-committed" value="List my committed surveys">
+        <input type="button" id="btn-new" value="{{.Translation.EditorNewSurvey}}">
+        <input type="button" id="btn-load-draft" value="{{.Translation.EditorLoadDraft}}">
+        <input type="button" id="btn-list-committed" value="{{.Translation.EditorListCommitted}}">
       </p>
       <p id="access-status"></p>
       <div id="committed-list"></div>
     </div>
 
     <div class="flex-item odd" id="box-drafts">
-      <h2>Local drafts (localStorage)</h2>
+      <h2>{{.Translation.EditorLocalDrafts}}</h2>
       <div id="draft-list"></div>
       <p>
-        <input type="button" id="btn-download-draft" value="Download draft as ZIP">
-        <label for="upload-zip">Upload ZIP:</label> <input type="file" id="upload-zip" accept=".zip">
-        <input type="button" id="btn-upload" value="Upload">
+        <input type="button" id="btn-download-draft" value="{{.Translation.EditorDownloadDraft}}">
+        <label for="upload-zip">{{.Translation.EditorUploadZip}}:</label> <input type="file" id="upload-zip" accept=".zip">
+        <input type="button" id="btn-upload" value="{{.Translation.EditorUpload}}">
       </p>
       <p>
-        <label for="upload-ignoreowner"><input type="checkbox" id="upload-ignoreowner" checked> ignore .owner in ZIP (you become the owner on commit)</label>
+        <label for="upload-ignoreowner"><input type="checkbox" id="upload-ignoreowner" checked> {{.Translation.EditorIgnoreOwner}}</label>
       </p>
       <p id="draft-status"></p>
     </div>
 
     <div class="flex-item even" id="box-meta" style="display:none">
-      <h2>Survey settings</h2>
-      <p><label for="meta-language">Language:</label> <select id="meta-language"></select></p>
-      <p><label for="meta-contact" class="req">Contact:</label> <input id="meta-contact" type="text" maxlength="500" style="width:75%"></p>
-      <p><label for="meta-open">Open:</label> <input id="meta-open" type="checkbox"></p>
-      <p><label for="meta-password" class="req">Results password:</label> <input id="meta-password" type="text" maxlength="500">
-         <label for="meta-pwmethod">Method:</label> <select id="meta-pwmethod"></select></p>
-      <p><label for="meta-start" class="req">Start page:</label><br><textarea id="meta-start" rows="5"></textarea>
-         <label for="meta-startformat">Format:</label> <select id="meta-startformat"></select></p>
-      <p><label for="meta-end" class="req">End page:</label><br><textarea id="meta-end" rows="5"></textarea>
-         <label for="meta-endformat">Format:</label> <select id="meta-endformat"></select></p>
-      <p><label for="meta-showprogress">Show progress:</label> <input id="meta-showprogress" type="checkbox">
-         <label for="meta-allowback">Allow back:</label> <input id="meta-allowback" type="checkbox"></p>
-      <p><label for="meta-randompages">Random page order:</label> <input id="meta-randompages" type="checkbox">
-         <label for="meta-randfirst">Do not randomise first N pages:</label> <input id="meta-randfirst" type="number" min="0" value="0" style="width:5em">
-         <label for="meta-randlast">last N pages:</label> <input id="meta-randlast" type="number" min="0" value="0" style="width:5em"></p>
+      <h2>{{.Translation.EditorSurveySettings}}</h2>
+      <p><label for="meta-language">{{.Translation.EditorLanguage}}:</label> <select id="meta-language"></select></p>
+      <p><label for="meta-contact" class="req">{{.Translation.EditorContact}}:</label> <input id="meta-contact" type="text" maxlength="500" style="width:75%"></p>
+      <p><label for="meta-open">{{.Translation.EditorOpen}}:</label> <input id="meta-open" type="checkbox"></p>
+      <p><label for="meta-password" class="req">{{.Translation.EditorResultsPassword}}:</label> <input id="meta-password" type="text" maxlength="500">
+         <label for="meta-pwmethod">{{.Translation.EditorMethod}}:</label> <select id="meta-pwmethod"></select></p>
+      <p><label for="meta-start" class="req">{{.Translation.EditorStartPage}}:</label><br><textarea id="meta-start" rows="5"></textarea>
+         <label for="meta-startformat">{{.Translation.EditorFormat}}:</label> <select id="meta-startformat"></select></p>
+      <p><label for="meta-end" class="req">{{.Translation.EditorEndPage}}:</label><br><textarea id="meta-end" rows="5"></textarea>
+         <label for="meta-endformat">{{.Translation.EditorFormat}}:</label> <select id="meta-endformat"></select></p>
+      <p><label for="meta-showprogress">{{.Translation.EditorShowProgress}}:</label> <input id="meta-showprogress" type="checkbox">
+         <label for="meta-allowback">{{.Translation.EditorAllowBack}}:</label> <input id="meta-allowback" type="checkbox"></p>
+      <p><label for="meta-randompages">{{.Translation.EditorRandomPageOrder}}:</label> <input id="meta-randompages" type="checkbox">
+         <label for="meta-randfirst">{{.Translation.EditorDoNotRandomFirstN}}:</label> <input id="meta-randfirst" type="number" min="0" value="0" style="width:5em">
+         <label for="meta-randlast">{{.Translation.EditorDoNotRandomLastN}}:</label> <input id="meta-randlast" type="number" min="0" value="0" style="width:5em"></p>
     </div>
 
     <div class="flex-item odd" id="box-pages" style="display:none">
-      <h2>Pages</h2>
+      <h2>{{.Translation.EditorPages}}</h2>
       <div id="pages"></div>
-      <p><input type="button" id="btn-add-page" value="Add page"></p>
+      <p><input type="button" id="btn-add-page" value="{{.Translation.EditorAddPage}}"></p>
     </div>
 
     <div class="flex-item even" id="box-actions" style="display:none">
-      <h2>Actions</h2>
+      <h2>{{.Translation.EditorActions}}</h2>
       <p>
-        <input type="button" id="btn-validate" value="Validate">
-        <input type="button" id="btn-commit" value="Commit survey">
-        <input type="button" id="btn-close-survey" value="Close this survey">
+        <input type="button" id="btn-validate" value="{{.Translation.EditorValidate}}">
+        <input type="button" id="btn-commit" value="{{.Translation.EditorCommitSurvey}}">
+        <input type="button" id="btn-close-survey" value="{{.Translation.EditorCloseSurvey}}">
       </p>
       <p id="action-status"></p>
       <div id="validation-errors"></div>
