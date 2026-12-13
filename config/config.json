@@ -11,5 +11,7 @@
     "LogFailedLogin": true,
     "ServerPath": "/",
     "ReloadPasswordsMethod": "plain",
-    "ReloadPasswords": []
+    "ReloadPasswords": [],
+    "EditorPasswordsMethod": "plain",
+    "EditorPasswords": ["editor"]
  }
