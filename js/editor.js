@@ -661,15 +661,26 @@ function renderCommitted(keys, openMap) {
     div.textContent = "No committed surveys visible for this user.";
     return;
   }
-  var ul = document.createElement("ul");
+  var table = el("table", { style: "width:100%" });
+  var thead = el("thead");
+  var hr = el("tr");
+  ["Survey", "Status", "Actions"].forEach(function (h) { hr.appendChild(el("th", { text: h })); });
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  var tbody = el("tbody");
   keys.forEach(function (key) {
-    var li = document.createElement("li");
-    li.appendChild(el("strong", { text: key }));
-    li.appendChild(document.createTextNode(" - status: "));
+    var tr = el("tr");
+    var tdKey = el("td");
+    tdKey.appendChild(el("strong", { text: key }));
+    tr.appendChild(tdKey);
+
     var isOpen = openMap ? !!openMap[key] : true;
+    var tdStatus = el("td");
     var statusSpan = el("strong", { text: isOpen ? "open" : "closed" });
-    li.appendChild(statusSpan);
-    li.appendChild(document.createTextNode(" "));
+    tdStatus.appendChild(statusSpan);
+    tr.appendChild(tdStatus);
+
+    var tdActions = el("td");
     var open = el("input", { type: "button", value: isOpen ? "Close now" : "Open now" });
     open.onclick = function () {
       var v = isOpen ? "false" : "true";
@@ -720,10 +731,12 @@ function renderCommitted(keys, openMap) {
         }
       });
     };
-    [open, pw, dup, dl].forEach(function (b) { li.appendChild(b); li.appendChild(document.createTextNode(" ")); });
-    ul.appendChild(li);
+    [open, pw, dup, dl].forEach(function (b) { tdActions.appendChild(b); tdActions.appendChild(document.createTextNode(" ")); });
+    tr.appendChild(tdActions);
+    tbody.appendChild(tr);
   });
-  div.appendChild(ul);
+  table.appendChild(tbody);
+  div.appendChild(table);
 }
 
 /* ---------- client-side zip (store, no compression) for draft download ---------- */
