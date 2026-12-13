@@ -526,9 +526,10 @@ function renderPages() {
     head.appendChild(rmPage);
     box.appendChild(head);
 
-    p.questions.forEach(function (q) {
+    p.questions.forEach(function (q, qi) {
       var qbox = el("div");
       renderQuestion(p, q, qbox);
+      qbox.classList.add(qi % 2 === 0 ? "even" : "odd");
       box.appendChild(qbox);
     });
 
