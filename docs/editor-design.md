@@ -1,6 +1,6 @@
 # Design & Implementation: Questionnaire Editor (in-app, commit-once)
 
-Status: implemented in PR #12 (branch `vibe/questionnaire-editor-419c40`, merged). This document describes the design decisions **and** the implementation as built.
+Status: implemented in PR #12 and refactored in PR #14 (both merged). This document describes the design decisions **and** the implementation as built.
 
 ## 1. Goals
 
@@ -20,6 +20,8 @@ Status: implemented in PR #12 (branch `vibe/questionnaire-editor-419c40`, merged
 ## 3. Architecture overview
 
 The editor lives inside the existing Go server (`net/http`, `html/template`, embedded assets via `//go:embed template static font js css`). No second service, no new runtime dependencies. All state-changing operations reuse the password-method registry and the reload mechanism (factored out of `reloadHandle` into `reloadQuestionnaires()`).
+
+**Filesystem abstraction:** `LoadQuestionnaire(fsys fs.FS, path, file, key)` and `LoadAllQuestionnaires(fsys fs.FS, dataPath)` read through `io/fs`, not `os`. The server loads from disk via `os.DirFS(config.DataFolder)`; the editor validates bundles **in memory** via stdlib `fstest.MapFS`, so `/editor/validate`, `/editor/upload`, `/editor/commit` and `/editor/setmeta` never write temp directories just to run the loader. Uploaded zips can also be read directly as `fs.FS` — on Go 1.26 `*zip.Reader` implements `fs.FS` (verified by compile check), with `fs.Sub` stripping a single root folder. No external in-memory-fs package is needed.
 
 ```
 browser (template/editor.html + js/editor.js, vanilla JS, no dependencies)
@@ -76,10 +78,8 @@ The survey key is both the URL id (`<ServerPath>/<key>`) and the data-folder nam
 3. Server:
    1. verify `user`+`pw` → 403 (logged);
    2. validate slug, generate prefix, check uniqueness;
-   3. write bundle to `DataFolder/.tmp-commit-*/` (filenames must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; `questionnaire.json` required), plus `.owner` with the username;
-   4. **validate by calling the real `LoadQuestionnaire(tmpdir, .../questionnaire.json, key)`** — all production checks apply (IDs without `_`, unique IDs, known types/formats, randomisation constraints, translation) and its error messages are returned verbatim;
-   5. on failure: delete temp dir, 400 with errors; nothing reloaded;
-   6. on success: `os.Rename` into `DataFolder/<key>/`, then `chmod` dir `0555`, all files `0444` **except `questionnaire.json` = `0644`** (§7), reload questionnaires, return 200 with key + URL.
+   3. **validate in memory by calling the real `LoadQuestionnaire(fstest.MapFS(files), ".", "questionnaire.json", key)`** — all production checks apply (IDs without `_`, unique IDs, known types/formats, randomisation constraints, translation) and its error messages are returned verbatim; on failure: 400 with errors, nothing written;
+   4. on success: write bundle to `DataFolder/.tmp-commit-*/` (filenames must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; `questionnaire.json` required), plus `.owner` with the username; `os.Rename` into `DataFolder/<key>/`; `chmod` dir `0555`, all files `0444` **except `questionnaire.json` = `0644`** (§7); reload questionnaires; return 200 with key + URL.
 4. Client deletes the localStorage draft for that slug and shows a prominent success notice (app palette `--contra-light`/`--contra-dark`) with the survey URL and the results page link.
 
 ## 7. Immutability after commit — whitelisted metadata changes only
@@ -87,7 +87,7 @@ The survey key is both the URL id (`<ServerPath>/<key>`) and the data-folder nam
 - Committed surveys are never opened for editing; the editor offers read-only view + **"Duplicate as new"** (`/editor/load` → fresh draft under a new slug).
 - The only permitted post-commit changes go through `POST /editor/setmeta`, whitelist: **`Open`, `Password`, `PasswordMethod`, `Contact`**.
   - `open` must be exactly `true`/`false` (anything else → 400, file untouched);
-  - the resulting `questionnaire.json` is validated with `LoadQuestionnaire` on a temp copy **before** the real file is overwritten; only then reload.
+  - the resulting `questionnaire.json` is validated **in memory** with `LoadQuestionnaire` (bundle map + overridden `questionnaire.json` in an `fstest.MapFS`) **before** the real file is overwritten; only then reload.
   - `questionnaire.json` therefore stays `0644`; everything else `0444`, dir `0555`.
 
 ### 7.1 Field classification of `questionnaire.json`
@@ -128,7 +128,7 @@ Caveat: timed CSV-download tokens stay valid up to 1 hour after a `Password` cha
   - accepts files at ZIP root **or inside a single top-level folder** (as produced by zipping a whole directory); the root folder is derived from the location of `questionnaire.json` itself;
   - zip-slip protection (reject absolute paths, `..`, `\`); caps: 256 entries, 25 MB uncompressed;
   - junk entries are skipped: any path segment starting with `.` (covers `.DS_Store`, `.owner`) and `__MACOSX`. If `ignoreowner=false` is sent explicitly, dotfiles are an error instead; `ignoreowner` defaults to true when absent (easy transfers; ownership is always reassigned to the committing user);
-  - the extracted bundle is validated with the production loader, then returned as JSON and loaded **as a draft under a new slug** — uploading never commits. Errors → 400 with the loader messages.
+  - the extracted bundle is validated **in memory** with the production loader (`fstest.MapFS`; the zip itself can also be read as `fs.FS` via `*zip.Reader` + `fs.Sub` for the root folder), then returned as JSON and loaded **as a draft under a new slug** — uploading never commits. Errors → 400 with the loader messages.
 
 ## 10. Editor UI & question-type schemas
 
@@ -149,7 +149,7 @@ House style: header/footer without logo, alternating grey `.flex-item` boxes (ma
 - `question/*.go`: schema registration per type.
 - `translation/translation.go`: `GetLanguages()`.
 - `template/editor.html`, `js/editor.js`, `css/editor.css`.
-- `editor_test.go`: end-to-end `TestEditorFlow` via httptest.
+- `editor_test.go`: end-to-end `TestEditorFlow` via httptest, plus `TestLoadQuestionnaireFromFS` (loader on `fstest.MapFS`, on a `*zip.Reader` used as `fs.FS` with `fs.Sub`, and `LoadAllQuestionnaires` on a MapFS).
 
 ## 12. Security summary
 
