@@ -53,8 +53,12 @@ type Config struct {
 	ServerPath            string
 	ReloadPasswordsMethod string
 	ReloadPasswords       []string
+	EditorPasswordsMethod string
+	EditorPasswords       []string
+	EditorAdmin           string
 
 	reloadingDisabled bool
+	editorDisabled    bool
 }
 
 var config Config
@@ -86,6 +90,16 @@ func loadConfig(path string) (Config, error) {
 	} else {
 		log.Println("load config: disabling reloading")
 		c.reloadingDisabled = true
+	}
+
+	if c.EditorPasswordsMethod != "" && len(c.EditorPasswords) != 0 {
+		ok := registry.PasswordMethodExists(c.EditorPasswordsMethod)
+		if !ok {
+			return c, errors.New(fmt.Sprintln("Unknown password method for editor:", c.EditorPasswordsMethod))
+		}
+	} else {
+		log.Println("load config: disabling editor")
+		c.editorDisabled = true
 	}
 
 	return c, nil

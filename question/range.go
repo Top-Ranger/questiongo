@@ -35,6 +35,23 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("range", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
+			{Name: "Min", Label: "Slider minimum", Type: "number", Required: true, Default: 0},
+			{Name: "Max", Label: "Slider maximum", Type: "number", Required: true, Default: 10},
+			{Name: "Step", Label: "Slider step", Type: "number", Required: true, Hint: "must be >= 1", Default: 1},
+			{Name: "Start", Label: "Initial slider position", Type: "number", Required: true, Default: 5},
+			{Name: "ShowValue", Label: "Show value", Type: "bool"},
+			{Name: "ShowScale", Label: "Show scale", Type: "bool"},
+			{Name: "ScaleStart", Label: "Scale label at minimum", Type: "text"},
+			{Name: "ScaleEnd", Label: "Scale label at maximum", Type: "text"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryRange is the factory for range questions.

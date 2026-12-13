@@ -34,6 +34,16 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("time", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Question", Label: "Question text", Type: "textarea", Required: true},
+			{Name: "Required", Label: "Required", Type: "bool"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryTime is the factory for time questions.

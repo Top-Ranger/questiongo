@@ -33,6 +33,19 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
+	err = registry.RegisterQuestionTypeInfo("bipolar matrix", registry.QuestionTypeInfo{
+		Fields: []registry.QuestionField{
+			{Name: "Random", Label: "Random order", Type: "bool"},
+			{Name: "Required", Label: "Required", Type: "bool"},
+			{Name: "Format", Label: "Format", Type: "format", Required: true},
+			{Name: "Title", Label: "Matrix title", Type: "textarea", Required: true},
+			{Name: "AnswerIDs", Label: "Scale points (IDs)", Type: "stringlist", Required: true, Hint: "one per line, ordered low to high, e.g. 1\n2\n3\n4\n5"},
+			{Name: "Questions", Label: "Rows (statements)", Type: "triplelist", Required: true, Hint: "one per line: id | low text | high text, e.g.  r1 | bad | good"},
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
 }
 
 // FactoryBipolarMatrix is the factory for matrix questions.

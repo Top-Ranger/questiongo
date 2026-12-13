@@ -21,6 +21,7 @@ package registry
 import (
 	"fmt"
 	"html/template"
+	"sort"
 	"sync"
 )
 
@@ -42,6 +43,26 @@ type PasswordMethod func(password, truth string) (bool, error)
 // QuestionFactory represents a function to generate a new Question object from the input.
 // The input can be question specific.
 type QuestionFactory func(data []byte, id string, language string) (Question, error)
+
+// QuestionFieldType describes the kind of a single question config field for the editor UI.
+// Supported: "bool", "text", "textarea", "number", "format", "stringlist", "pairlist".
+type QuestionFieldType string
+
+// QuestionField describes a single field of a question type's JSON config.
+type QuestionField struct {
+	Name     string            `json:"name"`
+	Label    string            `json:"label"`
+	Type     QuestionFieldType `json:"type"`
+	Required bool              `json:"required"`
+	Hint     string            `json:"hint,omitempty"`
+	Default  interface{}       `json:"default,omitempty"`
+}
+
+// QuestionTypeInfo describes a question type for the editor UI.
+type QuestionTypeInfo struct {
+	Name   string          `json:"name"`
+	Fields []QuestionField `json:"fields"`
+}
 
 // Question represents a single question.
 // The results of a question is collected through a normal HTML form, so all questions must provide their results appropriately.
@@ -105,6 +126,7 @@ type DataSafe interface {
 var (
 	knownQuestionTypes        = make(map[string]QuestionFactory)
 	knownQuestionTypesMutex   = sync.RWMutex{}
+	knownQuestionTypeInfos    = make(map[string]QuestionTypeInfo)
 	knownFormatTypes          = make(map[string]Format)
 	knownFormatTypesMutex     = sync.RWMutex{}
 	knownDataSafes            = make(map[string]DataSafe)
@@ -112,6 +134,62 @@ var (
 	knownPasswordMethods      = make(map[string]PasswordMethod)
 	knownPasswordMethodsMutex = sync.RWMutex{}
 )
+
+// RegisterQuestionTypeInfo registers descriptive metadata (field schema) for a question type.
+// It should be called for every registered question type so the editor UI can render matching forms.
+func RegisterQuestionTypeInfo(name string, info QuestionTypeInfo) error {
+	knownQuestionTypesMutex.Lock()
+	defer knownQuestionTypesMutex.Unlock()
+
+	if _, ok := knownQuestionTypes[name]; !ok {
+		return fmt.Errorf("question type %s not registered", name)
+	}
+	if _, ok := knownQuestionTypeInfos[name]; ok {
+		return AlreadyRegisteredError("QuestionTypeInfo already registered")
+	}
+	info.Name = name
+	knownQuestionTypeInfos[name] = info
+	return nil
+}
+
+// GetQuestionTypeInfos returns the metadata of all registered question types, sorted by name.
+func GetQuestionTypeInfos() []QuestionTypeInfo {
+	knownQuestionTypesMutex.RLock()
+	defer knownQuestionTypesMutex.RUnlock()
+
+	infos := make([]QuestionTypeInfo, 0, len(knownQuestionTypeInfos))
+	for _, info := range knownQuestionTypeInfos {
+		infos = append(infos, info)
+	}
+	sort.Slice(infos, func(i, j int) bool { return infos[i].Name < infos[j].Name })
+	return infos
+}
+
+// GetFormatTypeNames returns the names of all registered format types, sorted.
+func GetFormatTypeNames() []string {
+	knownFormatTypesMutex.RLock()
+	defer knownFormatTypesMutex.RUnlock()
+
+	names := make([]string, 0, len(knownFormatTypes))
+	for name := range knownFormatTypes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// GetPasswordMethodNames returns the names of all registered password methods, sorted.
+func GetPasswordMethodNames() []string {
+	knownPasswordMethodsMutex.RLock()
+	defer knownPasswordMethodsMutex.RUnlock()
+
+	names := make([]string, 0, len(knownPasswordMethods))
+	for name := range knownPasswordMethods {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 // RegisterQuestionType registeres a question type.
 // The name of the question type is used as an identifier and must be unique.

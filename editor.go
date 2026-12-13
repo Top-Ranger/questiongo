@@ -1,0 +1,779 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2024 Marcus Soll
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//	  http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"math/rand"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/Top-Ranger/questiongo/helper"
+	"github.com/Top-Ranger/questiongo/registry"
+	"github.com/Top-Ranger/questiongo/translation"
+)
+
+const editorMaxBodySize = 25 << 20 // 25 MB, bundles can be larger than answer posts
+const editorMaxZipFiles = 256
+const editorMaxZipSize = 25 << 20
+
+var editorSlugRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+var editorFilenameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+const editorPrefixChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+// editorBundle is the file bundle of a questionnaire as exchanged with the editor UI.
+// Keys are file names relative to the questionnaire directory, values the file contents.
+type editorBundle struct {
+	Files map[string]string `json:"files"`
+}
+
+type editorCommitRequest struct {
+	User     string            `json:"user"`
+	Password string            `json:"pw"`
+	Slug     string            `json:"slug"`
+	Files    map[string]string `json:"files"`
+}
+
+type editorJSONResponse struct {
+	OK        bool            `json:"ok"`
+	Error     string          `json:"error,omitempty"`
+	Errors    []string        `json:"errors,omitempty"`
+	Key       string          `json:"key,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	Keys      []string        `json:"keys,omitempty"`
+	Open      map[string]bool `json:"open,omitempty"`
+	Bundle    *editorBundle   `json:"bundle,omitempty"`
+	Types     interface{}     `json:"types,omitempty"`
+	Formats   []string        `json:"formats,omitempty"`
+	PwMethods []string        `json:"passwordMethods,omitempty"`
+	Languages []string        `json:"languages,omitempty"`
+}
+
+type editorTemplateStruct struct {
+	Translation translation.Translation
+	ServerPath  string
+}
+
+// editorSetmetaWhitelist holds the only questionnaire.json fields changeable after commit.
+var editorSetmetaWhitelist = map[string]bool{
+	"Open":           true,
+	"Password":       true,
+	"PasswordMethod": true,
+	"Contact":        true,
+}
+
+func editorWriteJSON(rw http.ResponseWriter, status int, v editorJSONResponse) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	rw.WriteHeader(status)
+	json.NewEncoder(rw).Encode(v)
+}
+
+func editorDisabledResponse(rw http.ResponseWriter) {
+	editorWriteJSON(rw, http.StatusNotImplemented, editorJSONResponse{OK: false, Error: "editor disabled"})
+}
+
+// verifyEditorPassword checks the given credentials against config.EditorPasswords.
+// Entries may be "username:secret"; only the entry whose username matches the
+// given user is compared, so different users are distinguished even when their
+// passwords are equal. Entries without a prefix match only an empty username.
+// Returns (username, false) if config disables the editor or nothing matches.
+func verifyEditorPassword(user, pw string) (string, bool) {
+	if config.editorDisabled {
+		return "", false
+	}
+	for i := range config.EditorPasswords {
+		entry := config.EditorPasswords[i]
+		username := ""
+		truth := entry
+		if idx := strings.Index(entry, ":"); idx >= 0 {
+			username = entry[:idx]
+			truth = entry[idx+1:]
+		}
+		if username != user {
+			continue
+		}
+		ok, err := registry.ComparePasswords(config.EditorPasswordsMethod, pw, truth)
+		if err != nil {
+			log.Printf("editor: error comparing editor password: %s", err.Error())
+			continue
+		}
+		if ok {
+			return username, true
+		}
+	}
+	return "", false
+}
+
+// editorOwner returns the owner recorded in data/<key>/.owner ("" if none).
+func editorOwner(key string) string {
+	b, err := os.ReadFile(filepath.Join(config.DataFolder, key, ".owner"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// editorVisible reports whether the given user may see the committed survey.
+// Own surveys always; ownerless surveys only for the configured admin.
+func editorVisible(username, key string) bool {
+	if username != "" && username == config.EditorAdmin {
+		return true
+	}
+	owner := editorOwner(key)
+	return owner != "" && owner == username
+}
+
+// editorRequireAuth verifies the editor password of the request.
+// On failure it logs (if enabled) and writes the error response; returns ("", false).
+func editorRequireAuth(rw http.ResponseWriter, r *http.Request) (string, bool) {
+	if config.editorDisabled {
+		editorDisabledResponse(rw)
+		return "", false
+	}
+	username, ok := verifyEditorPassword(r.FormValue("user"), r.FormValue("pw"))
+	if !ok {
+		if config.LogFailedLogin {
+			log.Printf("Failed editor login from %s", helper.GetRealIP(r))
+		}
+		editorWriteJSON(rw, http.StatusForbidden, editorJSONResponse{OK: false, Error: "forbidden"})
+		return "", false
+	}
+	return username, true
+}
+
+func editorHandle(rw http.ResponseWriter, r *http.Request) {
+	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	t := editorTemplateStruct{translation.GetDefaultTranslation(), config.ServerPath}
+	err := editorTemplate.Execute(rw, t)
+	if err != nil {
+		log.Printf("editor: template error: %s", err.Error())
+	}
+}
+
+func editorQuestionTypesHandle(rw http.ResponseWriter, r *http.Request) {
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{
+		OK:        true,
+		Types:     registry.GetQuestionTypeInfos(),
+		Formats:   registry.GetFormatTypeNames(),
+		PwMethods: registry.GetPasswordMethodNames(),
+		Languages: translation.GetLanguages(),
+	})
+}
+
+// editorCommittedHandle returns the committed survey keys visible to the authenticated user.
+func editorCommittedHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	username, ok := editorRequireAuth(rw, r)
+	if !ok {
+		return
+	}
+	questionnairesLock.RLock()
+	keys := make([]string, 0, len(questionnaires))
+	open := make(map[string]bool)
+	for k, q := range questionnaires {
+		keys = append(keys, k)
+		open[k] = q.Open
+	}
+	questionnairesLock.RUnlock()
+	visible := make([]string, 0, len(keys))
+	visibleOpen := make(map[string]bool)
+	for _, k := range keys {
+		if editorVisible(username, k) {
+			visible = append(visible, k)
+			visibleOpen[k] = open[k]
+		}
+	}
+	sort.Strings(visible)
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true, Keys: visible, Open: visibleOpen})
+}
+
+// editorLoadHandle returns the file bundle of a committed survey (for "Duplicate as new").
+func editorLoadHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	username, ok := editorRequireAuth(rw, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	if !editorFilenameRegex.MatchString(id) {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
+		return
+	}
+	if !editorVisible(username, id) {
+		editorWriteJSON(rw, http.StatusForbidden, editorJSONResponse{OK: false, Error: "forbidden"})
+		return
+	}
+	bundle, err := readBundleFromDir(filepath.Join(config.DataFolder, id))
+	if err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: err.Error()})
+		return
+	}
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true, Bundle: bundle})
+}
+
+// readBundleFromDir reads all regular files of a questionnaire directory into a bundle.
+// Dotfiles (e.g. .owner) are skipped.
+func readBundleFromDir(dir string) (*editorBundle, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	b := &editorBundle{Files: make(map[string]string)}
+	for i := range entries {
+		name := entries[i].Name()
+		if entries[i].IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		b.Files[name] = string(content)
+	}
+	return b, nil
+}
+
+// writeBundleToDir writes a bundle into dir, sanitizing file names.
+// Returns an error on unsafe names or missing questionnaire.json.
+func writeBundleToDir(dir string, files map[string]string) error {
+	if _, ok := files["questionnaire.json"]; !ok {
+		return fmt.Errorf("questionnaire.json missing")
+	}
+	for name := range files {
+		if !editorFilenameRegex.MatchString(name) {
+			return fmt.Errorf("unsafe file name %q", name)
+		}
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateBundleDir runs the production loader against a bundle directory.
+func validateBundleDir(dir, key string) error {
+	_, err := LoadQuestionnaire(dir, filepath.Join(dir, "questionnaire.json"), key)
+	return err
+}
+
+// editorValidateHandle validates a bundle (JSON body) without writing anything permanent.
+func editorValidateHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(rw, r.Body, editorMaxBodySize)
+	var req editorCommitRequest
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "bad request: " + err.Error()})
+		return
+	}
+	dir, err := os.MkdirTemp(config.DataFolder, ".tmp-validate-")
+	if err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	defer os.RemoveAll(dir)
+	if err := writeBundleToDir(dir, req.Files); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+	if err := validateBundleDir(dir, "validate"); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true})
+}
+
+// editorUploadHandle accepts a zip upload, validates it with the production loader,
+// and returns the bundle as JSON so the client can load it as a draft.
+func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(rw, r.Body, editorMaxZipSize)
+	err := r.ParseMultipartForm(editorMaxZipSize)
+	if err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "bad request: " + err.Error()})
+		return
+	}
+	fh, _, err := r.FormFile("zip")
+	if err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "missing zip file"})
+		return
+	}
+	defer fh.Close()
+	data, err := io.ReadAll(fh)
+	if err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "can not read zip"})
+		return
+	}
+	// "ignoreowner" defaults to true when absent (easy transfers); only an
+	// explicit "false" makes dotfiles in the zip an error.
+	ignoreDotfiles := r.FormValue("ignoreowner") != "false"
+	files, err := extractZip(data, ignoreDotfiles)
+	if err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+	dir, err := os.MkdirTemp(config.DataFolder, ".tmp-upload-")
+	if err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	defer os.RemoveAll(dir)
+	if err := writeBundleToDir(dir, files); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+	if err := validateBundleDir(dir, "upload"); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true, Bundle: &editorBundle{Files: files}})
+}
+
+// extractZip safely extracts a zip from memory: no absolute paths, no "..",
+// caps on file count and total uncompressed size. questionnaire.json must be at
+// the root, optionally inside a single top-level folder (as produced when users
+// zip a whole directory). Dotfiles (e.g. .owner) are stripped if ignoreDotfiles
+// is true, otherwise their presence is an error.
+func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("not a zip file: %s", err.Error())
+	}
+	if len(zr.File) > editorMaxZipFiles {
+		return nil, fmt.Errorf("too many files in zip (%d > %d)", len(zr.File), editorMaxZipFiles)
+	}
+
+	// First pass: validate names, skip junk (dotfiles anywhere, __MACOSX), and
+	// anchor root detection on questionnaire.json: if it lives inside a single
+	// top-level folder, that folder is stripped; otherwise files must be at root.
+	names := make([]string, 0, len(zr.File))
+	root := ""
+	for _, f := range zr.File {
+		name := f.Name
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if filepath.IsAbs(name) || strings.HasPrefix(name, "/") || strings.Contains(name, "..") || strings.Contains(name, "\\") {
+			return nil, fmt.Errorf("unsafe path in zip: %q", name)
+		}
+		segments := strings.Split(name, "/")
+		junk := false
+		for _, s := range segments {
+			if strings.HasPrefix(s, ".") || s == "__MACOSX" {
+				junk = true
+			}
+		}
+		if junk {
+			if !ignoreDotfiles {
+				return nil, fmt.Errorf("zip contains dotfile %q - enable 'ignore .owner' or remove it", name)
+			}
+			continue
+		}
+		names = append(names, name)
+		if name == "questionnaire.json" {
+			root = ""
+		} else if strings.HasSuffix(name, "/questionnaire.json") {
+			root = strings.TrimSuffix(name, "/questionnaire.json")
+		}
+	}
+
+	total := int64(0)
+	files := make(map[string]string)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name := f.Name
+		junk := false
+		for _, s := range strings.Split(name, "/") {
+			if strings.HasPrefix(s, ".") || s == "__MACOSX" {
+				junk = true
+			}
+		}
+		if junk {
+			continue // already validated in the first pass
+		}
+		if root != "" {
+			name = strings.TrimPrefix(name, root+"/")
+			if name == "" {
+				continue
+			}
+		}
+		if strings.Contains(name, "/") {
+			return nil, fmt.Errorf("unexpected subdirectory in zip: %q (only a single root folder is allowed)", name)
+		}
+		if !editorFilenameRegex.MatchString(name) {
+			return nil, fmt.Errorf("unsafe file name in zip: %q", name)
+		}
+		total += int64(f.UncompressedSize64)
+		if total > editorMaxZipSize {
+			return nil, fmt.Errorf("zip too large (uncompressed > %d bytes)", editorMaxZipSize)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, err
+		}
+		content, err := io.ReadAll(io.LimitReader(rc, editorMaxZipSize+1))
+		rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(content)) > editorMaxZipSize {
+			return nil, fmt.Errorf("zip entry too large: %q", name)
+		}
+		files[name] = string(content)
+	}
+	if _, ok := files["questionnaire.json"]; !ok {
+		return nil, fmt.Errorf("questionnaire.json missing at zip root")
+	}
+	return files, nil
+}
+
+// editorDownloadHandle sends a committed survey as zip (requires editor password;
+// the bundle contains the results password hash).
+func editorDownloadHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	username, ok := editorRequireAuth(rw, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	if !editorFilenameRegex.MatchString(id) {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
+		return
+	}
+	if !editorVisible(username, id) {
+		editorWriteJSON(rw, http.StatusForbidden, editorJSONResponse{OK: false, Error: "forbidden"})
+		return
+	}
+	bundle, err := readBundleFromDir(filepath.Join(config.DataFolder, id))
+	if err != nil {
+		editorWriteJSON(rw, http.StatusNotFound, editorJSONResponse{OK: false, Error: "not found"})
+		return
+	}
+	buf := bytes.NewBuffer(nil)
+	zw := zip.NewWriter(buf)
+	names := make([]string, 0, len(bundle.Files))
+	for name := range bundle.Files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		w, err := zw.Create(name)
+		if err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+			return
+		}
+		w.Write([]byte(bundle.Files[name]))
+	}
+	if err := zw.Close(); err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	rw.Header().Set("Content-Type", "application/zip")
+	rw.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.zip\"", id))
+	rw.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	rw.Write(buf.Bytes())
+}
+
+// editorCommitHandle commits a new survey: verify auth, write to temp dir, validate with
+// the production loader, atomically move into place, lock down permissions, reload.
+func editorCommitHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if config.editorDisabled {
+		editorDisabledResponse(rw)
+		return
+	}
+	r.Body = http.MaxBytesReader(rw, r.Body, editorMaxBodySize)
+	var req editorCommitRequest
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "bad request: " + err.Error()})
+		return
+	}
+	username, ok := verifyEditorPassword(req.User, req.Password)
+	if !ok {
+		if config.LogFailedLogin {
+			log.Printf("Failed editor login from %s", helper.GetRealIP(r))
+		}
+		editorWriteJSON(rw, http.StatusForbidden, editorJSONResponse{OK: false, Error: "forbidden"})
+		return
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if !editorSlugRegex.MatchString(slug) {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid slug (lowercase [a-z0-9-], start with letter/digit, max 64 chars)"})
+		return
+	}
+	if len(req.Files) == 0 {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "no files"})
+		return
+	}
+
+	// Find a free key: random 6-char uppercase prefix + user slug
+	var key, tmpDir string
+	for attempt := 0; attempt < 10; attempt++ {
+		prefix := make([]byte, 6)
+		for i := range prefix {
+			prefix[i] = editorPrefixChars[rand.Intn(len(editorPrefixChars))]
+		}
+		key = string(prefix) + "-" + slug
+		questionnairesLock.RLock()
+		_, loaded := questionnaires[key]
+		questionnairesLock.RUnlock()
+		if loaded {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(config.DataFolder, key)); err == nil {
+			continue
+		}
+		tmpDir, err = os.MkdirTemp(config.DataFolder, ".tmp-commit-")
+		if err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+			return
+		}
+		break
+	}
+	if tmpDir == "" {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "can not generate free key"})
+		return
+	}
+	// We only keep tmpDir on success; clean up otherwise
+	success := false
+	defer func() {
+		if !success {
+			os.RemoveAll(tmpDir)
+		}
+	}()
+
+	if err := writeBundleToDir(tmpDir, req.Files); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+	if username != "" {
+		if err := os.WriteFile(filepath.Join(tmpDir, ".owner"), []byte(username+"\n"), 0644); err != nil {
+			editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+			return
+		}
+	}
+	if err := validateBundleDir(tmpDir, key); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+
+	finalDir := filepath.Join(config.DataFolder, key)
+	if err := os.Rename(tmpDir, finalDir); err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	success = true
+
+	// Lock down: dir read-only, files read-only except questionnaire.json (setmeta needs it writable)
+	entries, err := os.ReadDir(finalDir)
+	if err == nil {
+		for i := range entries {
+			mode := os.FileMode(0444)
+			if entries[i].Name() == "questionnaire.json" {
+				mode = 0644
+			}
+			os.Chmod(filepath.Join(finalDir, entries[i].Name()), mode)
+		}
+	}
+	os.Chmod(finalDir, 0555)
+
+	if err := reloadQuestionnaires(); err != nil {
+		log.Printf("editor: commit of %s succeeded but reload failed: %s", key, err.Error())
+	}
+	log.Printf("editor: committed questionnaire %s (owner %q) from %s", key, username, helper.GetRealIP(r))
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{
+		OK:  true,
+		Key: key,
+		URL: config.ServerPath + "/" + key,
+	})
+}
+
+// editorSetmetaHandle changes whitelisted metadata fields of a committed survey.
+// The resulting questionnaire.json is validated with the production loader before writing.
+func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		rw.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	username, ok := editorRequireAuth(rw, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	if !editorFilenameRegex.MatchString(id) {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
+		return
+	}
+	if !editorVisible(username, id) {
+		editorWriteJSON(rw, http.StatusForbidden, editorJSONResponse{OK: false, Error: "forbidden"})
+		return
+	}
+
+	dir := filepath.Join(config.DataFolder, id)
+	b, err := os.ReadFile(filepath.Join(dir, "questionnaire.json"))
+	if err != nil {
+		editorWriteJSON(rw, http.StatusNotFound, editorJSONResponse{OK: false, Error: "not found"})
+		return
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "can not parse questionnaire.json"})
+		return
+	}
+
+	changed := false
+	if v := r.FormValue("open"); v != "" {
+		if !editorSetmetaWhitelist["Open"] {
+			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "field not allowed"})
+			return
+		}
+		if v != "true" && v != "false" {
+			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "open must be exactly 'true' or 'false'"})
+			return
+		}
+		doc["Open"] = v == "true"
+		changed = true
+	}
+	for _, field := range []string{"Password", "PasswordMethod", "Contact"} {
+		v := r.FormValue(field)
+		if v == "" {
+			continue
+		}
+		if !editorSetmetaWhitelist[field] {
+			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "field not allowed"})
+			return
+		}
+		doc[field] = v
+		changed = true
+	}
+	if !changed {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "no whitelisted field given"})
+		return
+	}
+	if pm, ok := doc["PasswordMethod"].(string); ok && !registry.PasswordMethodExists(pm) {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{fmt.Sprintf("unknown password method '%s'", pm)}})
+		return
+	}
+
+	newJSON, err := json.MarshalIndent(doc, "", "    ")
+	if err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+
+	// Validate the full resulting questionnaire on a temp copy before touching the real file
+	tmpDir, err := os.MkdirTemp(config.DataFolder, ".tmp-setmeta-")
+	if err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+	if err := copyDir(dir, tmpDir); err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "questionnaire.json"), newJSON, 0644); err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	if err := validateBundleDir(tmpDir, id); err != nil {
+		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
+		return
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "questionnaire.json"), newJSON, 0644); err != nil {
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
+		return
+	}
+	if err := reloadQuestionnaires(); err != nil {
+		log.Printf("editor: setmeta on %s succeeded but reload failed: %s", id, err.Error())
+	}
+	log.Printf("editor: metadata updated for %s (owner %q) from %s", id, username, helper.GetRealIP(r))
+	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true})
+}
+
+// copyDir recursively copies a directory (used to validate setmeta changes on a copy).
+func copyDir(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		return err
+	}
+	for i := range entries {
+		s := filepath.Join(src, entries[i].Name())
+		d := filepath.Join(dst, entries[i].Name())
+		if entries[i].IsDir() {
+			if err := copyDir(s, d); err != nil {
+				return err
+			}
+			continue
+		}
+		content, err := os.ReadFile(s)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(d, content, 0644); err != nil {
+			return err
+		}
+	}
+	return nil
+}

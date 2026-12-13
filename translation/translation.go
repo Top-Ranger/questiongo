@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"log"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -164,4 +165,21 @@ func GetDefaultTranslation() Translation {
 	rwlock.RLock()
 	defer rwlock.RUnlock()
 	return languageMap[current]
+}
+
+// GetLanguages returns the names of all available languages (embedded translation files), sorted.
+func GetLanguages() []string {
+	entries, err := translationFiles.ReadDir(".")
+	if err != nil {
+		return []string{}
+	}
+	languages := make([]string, 0, len(entries))
+	for i := range entries {
+		name := strings.TrimSuffix(entries[i].Name(), ".json")
+		if name != entries[i].Name() {
+			languages = append(languages, name)
+		}
+	}
+	sort.Strings(languages)
+	return languages
 }
