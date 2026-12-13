@@ -196,6 +196,7 @@ Like questionnaires themselves, deleted questionnaires are held **in memory**: `
 - POST only; auth via `editorRequireAuth`; visibility via `editorVisible` (owner or `EditorAdmin`); id must match `editorFilenameRegex`.
 - **Accident resistance**: the request must carry `confirm` exactly equal to the survey `id`; anything else → 400, nothing touched. Requests serialized by the same mutex as setmeta (`editorDirLock`), so a setmeta can never interleave with the close/tombstone directory rewrite.
 - Flow: close (if still open) → `DeleteData` → tombstone the directory (chmod dance like setmeta, restore `0555` after) → `reloadQuestionnaires()`.
+- **No lost-update race with in-flight answers**: `answerHandle` holds `answersLock` (read) from the `Open` check until `SaveData` returns; the delete takes `answersLock` (write) after the close-reload and before `DeleteData`, so it waits for all in-flight submissions and no answer can be written after the answers are deleted.
 
 ### 14.4 Editor UI
 

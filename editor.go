@@ -1008,15 +1008,21 @@ func editorDeleteHandle(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Delete all current answers
+	// 2. Delete all current answers. The close+reload above already made new
+	// submissions fail the Open check; taking answersLock's write lock here
+	// additionally waits for submissions that were in flight when the survey was
+	// closed, so no answer can be written after the deletion.
 	safe, ok := registry.GetDataSafe(config.DataSafe)
 	if !ok {
 		log.Printf("editor: can not get datasafe %s", config.DataSafe)
 		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
 		return
 	}
-	if err := safe.DeleteData(id); err != nil {
-		log.Printf("editor: error deleting answers for questionnaire %s: %s", id, err.Error())
+	answersLock.Lock()
+	delErr := safe.DeleteData(id)
+	answersLock.Unlock()
+	if delErr != nil {
+		log.Printf("editor: error deleting answers for questionnaire %s: %s", id, delErr.Error())
 		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
 		return
 	}

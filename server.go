@@ -55,6 +55,12 @@ var impressum []byte
 var questionnairesLock sync.RWMutex
 var questionnaires map[string]Questionnaire
 
+// answersLock closes the race between answer submission and survey deletion:
+// answerHandle holds the read lock from the Open check until SaveData returns,
+// so a delete can take the write lock and wait for all in-flight answers before
+// removing them.
+var answersLock sync.RWMutex
+
 // deletedQuestionnaire is the in-memory tombstone of a deleted survey.
 // It only keeps what is needed to serve the localized "deleted" page.
 type deletedQuestionnaire struct {
@@ -334,10 +340,15 @@ func answerHandle(rw http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(rw, r.Body, maxRequestBodySize)
 	query := r.URL.Query()
 	id := query.Get("id")
+	// The map read, the Open check and SaveData must be one critical section:
+	// a delete swaps the map (closed survey) and then takes answersLock's write
+	// lock, so it can never delete answers while a submission is in flight.
+	answersLock.RLock()
 	questionnairesLock.RLock()
 	q, ok := questionnaires[id]
 	questionnairesLock.RUnlock()
 	if !ok {
+		answersLock.RUnlock()
 		rw.WriteHeader(http.StatusNotFound)
 		translationStruct := translation.GetDefaultTranslation()
 		t := errorTemplateStruct{template.HTML(fmt.Sprintf("<h1>%s</h1>", translationStruct.CanNotFindQuestionnaire)), translationStruct, config.ServerPath}
@@ -345,6 +356,7 @@ func answerHandle(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !q.Open {
+		answersLock.RUnlock()
 		rw.WriteHeader(http.StatusForbidden)
 		translationStruct, err := translation.GetTranslation(q.Language)
 		if err != nil {
@@ -356,6 +368,7 @@ func answerHandle(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := q.SaveData(r)
+	answersLock.RUnlock()
 	if err != nil {
 		_, validationError := err.(ErrValidation)
 		if validationError {

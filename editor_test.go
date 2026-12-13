@@ -32,6 +32,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	_ "github.com/Top-Ranger/questiongo/datasafe"
 	_ "github.com/Top-Ranger/questiongo/format"
@@ -640,6 +641,63 @@ func TestEditorDelete(t *testing.T) {
 	questionnairesLock.RUnlock()
 	if !isDeleted || !isDeletedDe {
 		t.Fatal("tombstones must survive reload")
+	}
+}
+
+func TestEditorDeleteWaitsForInFlightAnswers(t *testing.T) {
+	dir := setupEditorTest(t)
+
+	safe, ok := registry.GetDataSafe("filesafe")
+	if !ok {
+		t.Fatal("filesafe not registered")
+	}
+	if err := safe.LoadConfig([]byte(filepath.Join(dir, "results"))); err != nil {
+		t.Fatal(err)
+	}
+	config.DataSafe = "filesafe"
+
+	w := postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "race", Files: goodBundle()})
+	resp := decodeResp(t, w)
+	if !resp.OK {
+		t.Fatalf("commit failed: %+v", resp)
+	}
+	key := resp.Key
+
+	// Simulate an answer submission in flight: answerHandle holds answersLock's
+	// read lock from the Open check until SaveData returns. The delete must
+	// block until that lock is released.
+	answersLock.RLock()
+	done := make(chan int, 1)
+	go func() {
+		form := url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "confirm": {key}}
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		editorDeleteHandle(w, r)
+		done <- w.Code
+	}()
+	select {
+	case code := <-done:
+		answersLock.RUnlock()
+		t.Fatalf("delete must wait for in-flight answers, but returned %d", code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	answersLock.RUnlock()
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("delete should succeed once the in-flight answer finished, got %d", code)
+	}
+
+	// the survey is tombstoned and its answers are gone
+	questionnairesLock.RLock()
+	_, stillThere := questionnaires[key]
+	_, isDeleted := deletedQuestionnaires[key]
+	questionnairesLock.RUnlock()
+	if stillThere || !isDeleted {
+		t.Fatal("survey must be tombstoned after delete")
+	}
+	data, err := safe.GetData(key, []string{"sc1"})
+	if err != nil || len(data) != 1 || len(data[0]) != 0 {
+		t.Fatalf("answers must be deleted, got %v (%v)", data, err)
 	}
 }
 
