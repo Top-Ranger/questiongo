@@ -63,7 +63,7 @@ func setupEditorTest(t *testing.T) string {
 		DataSafeConfig:        filepath.Join(dir, "datasafe"),
 		ServerPath:            "",
 		EditorPasswordsMethod: "plain",
-		EditorPasswords:       []string{"alice:secretpw", "bob:bobpw"},
+		EditorPasswords:       []string{"alice:editor", "bob:editor"}, // same password on purpose: users must still be distinguished
 		EditorAdmin:           "alice",
 		LogFailedLogin:        true,
 	}
@@ -159,19 +159,25 @@ func TestEditorFlow(t *testing.T) {
 	}
 
 	// commit: wrong password
-	w = postJSON(t, editorCommitHandle, editorCommitRequest{Password: "wrong", Slug: "mysurvey", Files: goodBundle()})
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "wrong", Slug: "mysurvey", Files: goodBundle()})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for wrong pw, got %d", w.Code)
 	}
 
+	// commit: unknown user
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "mallory", Password: "editor", Slug: "mysurvey", Files: goodBundle()})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unknown user, got %d", w.Code)
+	}
+
 	// commit: bad slug
-	w = postJSON(t, editorCommitHandle, editorCommitRequest{Password: "secretpw", Slug: "Bad Slug!", Files: goodBundle()})
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "Bad Slug!", Files: goodBundle()})
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for bad slug, got %d", w.Code)
 	}
 
-	// commit: correct
-	w = postJSON(t, editorCommitHandle, editorCommitRequest{Password: "secretpw", Slug: "mysurvey", Files: goodBundle()})
+	// commit: correct - as alice
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "alice", Password: "editor", Slug: "mysurvey", Files: goodBundle()})
 	resp = decodeResp(t, w)
 	if !resp.OK || resp.Key == "" {
 		t.Fatalf("commit failed: %+v", resp)
@@ -196,30 +202,42 @@ func TestEditorFlow(t *testing.T) {
 		t.Fatalf("owner should be alice, is %q", owner)
 	}
 
-	// committed list: alice sees own key + ownerless test (admin), bob sees only his (none)
-	w = postForm(t, editorCommittedHandle, url.Values{"pw": {"secretpw"}})
+	// commit as bob with the SAME password: must be identified as bob, not alice
+	w = postJSON(t, editorCommitHandle, editorCommitRequest{User: "bob", Password: "editor", Slug: "bobsurvey", Files: goodBundle()})
 	resp = decodeResp(t, w)
-	if !contains(resp.Keys, key) || !contains(resp.Keys, "test") {
-		t.Fatalf("alice should see %s and test, got %v", key, resp.Keys)
+	if !resp.OK {
+		t.Fatalf("bob commit failed: %+v", resp)
 	}
-	w = postForm(t, editorCommittedHandle, url.Values{"pw": {"bobpw"}})
+	bobKey := resp.Key
+	bobOwner, _ := os.ReadFile(filepath.Join(dir, "data", bobKey, ".owner"))
+	if strings.TrimSpace(string(bobOwner)) != "bob" {
+		t.Fatalf("bob's survey must have owner bob, got %q", bobOwner)
+	}
+
+	// committed list: alice sees own key + ownerless test (admin), bob sees only his (none)
+	w = postForm(t, editorCommittedHandle, url.Values{"user": {"alice"}, "pw": {"editor"}})
 	resp = decodeResp(t, w)
-	if contains(resp.Keys, key) || contains(resp.Keys, "test") {
-		t.Fatalf("bob must not see alice's or ownerless surveys, got %v", resp.Keys)
+	if !contains(resp.Keys, key) || !contains(resp.Keys, bobKey) || !contains(resp.Keys, "test") {
+		t.Fatalf("alice (admin) should see %s, %s and test, got %v", key, bobKey, resp.Keys)
+	}
+	w = postForm(t, editorCommittedHandle, url.Values{"user": {"bob"}, "pw": {"editor"}})
+	resp = decodeResp(t, w)
+	if contains(resp.Keys, key) || contains(resp.Keys, "test") || !contains(resp.Keys, bobKey) {
+		t.Fatalf("bob must see only his own survey %s, got %v", bobKey, resp.Keys)
 	}
 
 	// load: bob forbidden for alice's survey
-	w = postForm(t, editorLoadHandle, url.Values{"pw": {"bobpw"}, "id": {key}})
+	w = postForm(t, editorLoadHandle, url.Values{"user": {"bob"}, "pw": {"editor"}, "id": {key}})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for bob loading alice's survey, got %d", w.Code)
 	}
-	w = postForm(t, editorLoadHandle, url.Values{"pw": {"secretpw"}, "id": {key}})
+	w = postForm(t, editorLoadHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}})
 	if resp := decodeResp(t, w); !resp.OK || resp.Bundle == nil || len(resp.Bundle.Files) != 4 {
 		t.Fatalf("load failed: %+v", resp)
 	}
 
 	// setmeta: change Open and Password
-	w = postForm(t, editorSetmetaHandle, url.Values{"pw": {"secretpw"}, "id": {key}, "open": {"false"}, "Password": {"newres"}})
+	w = postForm(t, editorSetmetaHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "open": {"false"}, "Password": {"newres"}})
 	if resp := decodeResp(t, w); !resp.OK {
 		t.Fatalf("setmeta failed: %+v", resp)
 	}
@@ -234,7 +252,7 @@ func TestEditorFlow(t *testing.T) {
 	}
 
 	// setmeta: unknown password method rejected, file unmodified
-	w = postForm(t, editorSetmetaHandle, url.Values{"pw": {"secretpw"}, "id": {key}, "PasswordMethod": {"nope"}})
+	w = postForm(t, editorSetmetaHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}, "PasswordMethod": {"nope"}})
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown password method, got %d", w.Code)
 	}
@@ -244,13 +262,13 @@ func TestEditorFlow(t *testing.T) {
 	}
 
 	// setmeta: bob forbidden
-	w = postForm(t, editorSetmetaHandle, url.Values{"pw": {"bobpw"}, "id": {key}, "open": {"true"}})
+	w = postForm(t, editorSetmetaHandle, url.Values{"user": {"bob"}, "pw": {"editor"}, "id": {key}, "open": {"true"}})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for bob setmeta, got %d", w.Code)
 	}
 
 	// download as zip, then upload roundtrip
-	w = postForm(t, editorDownloadHandle, url.Values{"pw": {"secretpw"}, "id": {key}})
+	w = postForm(t, editorDownloadHandle, url.Values{"user": {"alice"}, "pw": {"editor"}, "id": {key}})
 	if w.Code != http.StatusOK || w.Body.Len() == 0 {
 		t.Fatalf("download failed: %d", w.Code)
 	}

@@ -27,10 +27,20 @@ function api(path, opts) {
   });
 }
 
+function authFields() {
+  return { user: document.getElementById("editor-user").value.trim(), pw: document.getElementById("editor-pw").value };
+}
+
 function formPost(path, fields) {
   var body = new URLSearchParams();
   for (var k in fields) { body.append(k, fields[k]); }
   return api(path, { method: "POST", body: body });
+}
+
+function authPost(path, fields) {
+  var f = authFields();
+  for (var k in fields) { f[k] = fields[k]; }
+  return formPost(path, f);
 }
 
 function setStatus(id, msg, cls) {
@@ -623,7 +633,7 @@ function renderCommitted(keys) {
     open.onclick = function () {
       var v = window.prompt("Set Open (true/false):", "false");
       if (v === null) { return; }
-      formPost("/editor/setmeta", { pw: document.getElementById("editor-pw").value, id: key, open: v }).then(function (j) {
+      authPost("/editor/setmeta", { id: key, open: v }).then(function (j) {
         setStatus("access-status", j.ok ? "Updated " + key : ("Error: " + (j.error || (j.errors || []).join("; "))), j.ok ? "ok" : "error");
       });
     };
@@ -631,13 +641,13 @@ function renderCommitted(keys) {
     pw.onclick = function () {
       var v = window.prompt("New results password for " + key + ":");
       if (v === null) { return; }
-      formPost("/editor/setmeta", { pw: document.getElementById("editor-pw").value, id: key, Password: v }).then(function (j) {
+      authPost("/editor/setmeta", { id: key, Password: v }).then(function (j) {
         setStatus("access-status", j.ok ? "Password updated for " + key : ("Error: " + (j.error || (j.errors || []).join("; "))), j.ok ? "ok" : "error");
       });
     };
     var dup = el("input", { type: "button", value: "Duplicate as new" });
     dup.onclick = function () {
-      formPost("/editor/load", { pw: document.getElementById("editor-pw").value, id: key }).then(function (j) {
+      authPost("/editor/load", { id: key }).then(function (j) {
         if (!j.ok || !j.bundle) { setStatus("access-status", "Error: " + (j.error || "load failed"), "error"); return; }
         var slug = window.prompt("Slug for the new survey:", "copy-of-" + key.toLowerCase().replace(/[^a-z0-9-]/g, ""));
         if (!slug) { return; }
@@ -651,7 +661,7 @@ function renderCommitted(keys) {
     };
     var dl = el("input", { type: "button", value: "Download ZIP" });
     dl.onclick = function () {
-      formPost("/editor/download", { pw: document.getElementById("editor-pw").value, id: key }).then(function (j) {
+      authPost("/editor/download", { id: key }).then(function (j) {
         if (j._blob) {
           var a = document.createElement("a");
           a.href = URL.createObjectURL(j._blob);
@@ -777,7 +787,7 @@ document.addEventListener("DOMContentLoaded", function () {
   };
 
   document.getElementById("btn-list-committed").onclick = function () {
-    formPost("/editor/committed", { pw: document.getElementById("editor-pw").value }).then(function (j) {
+    authPost("/editor/committed", {}).then(function (j) {
       if (!j.ok) { setStatus("access-status", "Error: " + (j.error || "forbidden"), "error"); renderCommitted([]); return; }
       setStatus("access-status", "", "");
       renderCommitted(j.keys);
@@ -850,7 +860,7 @@ document.addEventListener("DOMContentLoaded", function () {
     api("/editor/commit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pw: document.getElementById("editor-pw").value, slug: currentDraft.slug, files: bundle.files })
+      body: JSON.stringify({ user: document.getElementById("editor-user").value.trim(), pw: document.getElementById("editor-pw").value, slug: currentDraft.slug, files: bundle.files })
     }).then(function (j) {
       if (!j.ok) {
         var errs = j.errors || [j.error];

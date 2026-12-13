@@ -52,6 +52,7 @@ type editorBundle struct {
 }
 
 type editorCommitRequest struct {
+	User     string            `json:"user"`
 	Password string            `json:"pw"`
 	Slug     string            `json:"slug"`
 	Files    map[string]string `json:"files"`
@@ -95,10 +96,12 @@ func editorDisabledResponse(rw http.ResponseWriter) {
 	editorWriteJSON(rw, http.StatusNotImplemented, editorJSONResponse{OK: false, Error: "editor disabled"})
 }
 
-// verifyEditorPassword checks the 'pw' form/JSON value against config.EditorPasswords.
-// Entries may be "username:secret"; the username is returned for ownership checks.
-// Returns ("", false) if config disables the editor or no password matches.
-func verifyEditorPassword(pw string) (string, bool) {
+// verifyEditorPassword checks the given credentials against config.EditorPasswords.
+// Entries may be "username:secret"; only the entry whose username matches the
+// given user is compared, so different users are distinguished even when their
+// passwords are equal. Entries without a prefix match only an empty username.
+// Returns (username, false) if config disables the editor or nothing matches.
+func verifyEditorPassword(user, pw string) (string, bool) {
 	if config.editorDisabled {
 		return "", false
 	}
@@ -109,6 +112,9 @@ func verifyEditorPassword(pw string) (string, bool) {
 		if idx := strings.Index(entry, ":"); idx >= 0 {
 			username = entry[:idx]
 			truth = entry[idx+1:]
+		}
+		if username != user {
+			continue
 		}
 		ok, err := registry.ComparePasswords(config.EditorPasswordsMethod, pw, truth)
 		if err != nil {
@@ -148,11 +154,7 @@ func editorRequireAuth(rw http.ResponseWriter, r *http.Request) (string, bool) {
 		editorDisabledResponse(rw)
 		return "", false
 	}
-	pw := r.FormValue("pw")
-	if pw == "" && r.Method == http.MethodPost && strings.Contains(r.Header.Get("Content-Type"), "application/json") {
-		// body already parsed by caller in that case; fallback handled by callers passing pw explicitly
-	}
-	username, ok := verifyEditorPassword(pw)
+	username, ok := verifyEditorPassword(r.FormValue("user"), r.FormValue("pw"))
 	if !ok {
 		if config.LogFailedLogin {
 			log.Printf("Failed editor login from %s", helper.GetRealIP(r))
@@ -489,7 +491,7 @@ func editorCommitHandle(rw http.ResponseWriter, r *http.Request) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "bad request: " + err.Error()})
 		return
 	}
-	username, ok := verifyEditorPassword(req.Password)
+	username, ok := verifyEditorPassword(req.User, req.Password)
 	if !ok {
 		if config.LogFailedLogin {
 			log.Printf("Failed editor login from %s", helper.GetRealIP(r))
