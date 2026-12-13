@@ -307,6 +307,36 @@ func TestEditorFlow(t *testing.T) {
 		t.Fatalf("upload roundtrip failed: %+v", resp)
 	}
 
+	// upload: single root folder (as when users zip a whole directory), with .owner inside
+	folderZip := new(bytes.Buffer)
+	zwf := zip.NewWriter(folderZip)
+	for name, content := range goodBundle() {
+		f, _ := zwf.Create("SOMEROOT/" + name)
+		f.Write([]byte(content))
+	}
+	fo, _ := zwf.Create("SOMEROOT/.owner")
+	fo.Write([]byte("alice\n"))
+	zwf.Close()
+	buf.Reset()
+	mw = multipart.NewWriter(&buf)
+	fw, _ = mw.CreateFormFile("zip", "folder.zip")
+	fw.Write(folderZip.Bytes())
+	mw.Close()
+	r = httptest.NewRequest(http.MethodPost, "/", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	wr = httptest.NewRecorder()
+	editorUploadHandle(wr, r)
+	resp = decodeResp(t, wr)
+	if !resp.OK || resp.Bundle == nil {
+		t.Fatalf("single-root-folder zip should upload: %+v", resp)
+	}
+	if _, ok := resp.Bundle.Files[".owner"]; ok {
+		t.Fatal(".owner must not be imported from zip")
+	}
+	if _, ok := resp.Bundle.Files["questionnaire.json"]; !ok {
+		t.Fatal("questionnaire.json must be at bundle root after stripping the folder")
+	}
+
 	// upload: zip-slip attempt
 	evil := new(bytes.Buffer)
 	zw := zip.NewWriter(evil)

@@ -372,7 +372,9 @@ func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
 }
 
 // extractZip safely extracts a zip from memory: no absolute paths, no "..",
-// caps on file count and total uncompressed size. questionnaire.json must be at the root.
+// caps on file count and total uncompressed size. questionnaire.json must be at
+// the root, optionally inside a single top-level folder (as produced when users
+// zip a whole directory). Dotfiles (e.g. .owner) are ignored.
 func extractZip(data []byte) (map[string]string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -381,9 +383,10 @@ func extractZip(data []byte) (map[string]string, error) {
 	if len(zr.File) > editorMaxZipFiles {
 		return nil, fmt.Errorf("too many files in zip (%d > %d)", len(zr.File), editorMaxZipFiles)
 	}
-	total := int64(0)
-	files := make(map[string]string)
-	hasRoot := false
+
+	// First pass: validate names and find a single common top-level folder
+	names := make([]string, 0, len(zr.File))
+	root := ""
 	for _, f := range zr.File {
 		name := f.Name
 		if f.FileInfo().IsDir() {
@@ -392,8 +395,35 @@ func extractZip(data []byte) (map[string]string, error) {
 		if filepath.IsAbs(name) || strings.HasPrefix(name, "/") || strings.Contains(name, "..") || strings.Contains(name, "\\") {
 			return nil, fmt.Errorf("unsafe path in zip: %q", name)
 		}
-		if strings.Contains(name, "/") {
-			return nil, fmt.Errorf("zip must have questionnaire.json at root, found subdirectory entry %q", name)
+		names = append(names, name)
+		parts := strings.SplitN(name, "/", 2)
+		if len(parts) != 2 {
+			root = "" // file at zip root: no common folder
+			break
+		}
+		if root == "" {
+			root = parts[0]
+		} else if root != parts[0] {
+			root = "" // more than one top-level entry
+			break
+		}
+	}
+
+	total := int64(0)
+	files := make(map[string]string)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name := f.Name
+		if root != "" {
+			name = strings.TrimPrefix(name, root+"/")
+			if name == "" {
+				continue
+			}
+		}
+		if strings.HasPrefix(name, ".") {
+			continue // dotfiles (e.g. .owner) are server-side metadata, never imported
 		}
 		if !editorFilenameRegex.MatchString(name) {
 			return nil, fmt.Errorf("unsafe file name in zip: %q", name)
@@ -415,11 +445,8 @@ func extractZip(data []byte) (map[string]string, error) {
 			return nil, fmt.Errorf("zip entry too large: %q", name)
 		}
 		files[name] = string(content)
-		if name == "questionnaire.json" {
-			hasRoot = true
-		}
 	}
-	if !hasRoot {
+	if _, ok := files["questionnaire.json"]; !ok {
 		return nil, fmt.Errorf("questionnaire.json missing at zip root")
 	}
 	return files, nil
