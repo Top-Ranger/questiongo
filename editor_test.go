@@ -17,8 +17,8 @@ package main
 
 import (
 	"archive/zip"
-	"encoding/binary"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"io/fs"

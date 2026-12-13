@@ -36,6 +36,7 @@ import (
 	"github.com/Top-Ranger/questiongo/helper"
 	"github.com/Top-Ranger/questiongo/registry"
 	"github.com/Top-Ranger/questiongo/translation"
+	"golang.org/x/time/rate"
 )
 
 const editorMaxBodySize = 25 << 20 // 25 MB, bundles can be larger than answer posts
@@ -150,41 +151,71 @@ func editorVisible(username, key string) bool {
 	return owner != "" && owner == username
 }
 
-const editorRateWindow = time.Minute
-const editorRateMax = 60 // editor requests per IP per window (all editor API endpoints)
+const editorRateLimit = rate.Limit(1) // sustained editor requests per IP per second
+const editorRateBurst = 60            // max burst per IP (equivalent to the former 60/min)
+const editorRateMaxTrackedIPs = 4096  // hard cap so the per-IP map can not grow unbounded
+const editorRateIdlePurge = time.Hour // entries idle this long are purged once the cap is hit
 
-type editorWindow struct {
-	start time.Time
-	count int
+type editorRateEntry struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
 }
 
 var editorLimiterState = struct {
 	sync.Mutex
-	requests map[string]*editorWindow
-}{requests: make(map[string]*editorWindow)}
+	entries map[string]*editorRateEntry
+}{entries: make(map[string]*editorRateEntry)}
 
-func editorWindowAllow(m map[string]*editorWindow, key string, max int, window time.Duration) bool {
+// editorRateAllow reports whether the IP may issue another editor API request.
+// One token-bucket limiter (1 req/s, burst 60) per IP; entries idle for
+// editorRateIdlePurge are purged when the tracking cap is reached, and the
+// oldest entry is evicted as a last resort, so the map stays bounded even
+// under forged or rotating identities.
+// Failed logins are logged (if enabled) so external tools such as gerberos can ban offenders.
+func editorRateAllow(r *http.Request) bool {
+	ip := helper.GetRealIP(r)
 	now := time.Now()
 	editorLimiterState.Lock()
 	defer editorLimiterState.Unlock()
-	w, ok := m[key]
-	if !ok || now.Sub(w.start) >= window {
-		m[key] = &editorWindow{start: now, count: 1}
-		return true
+	if len(editorLimiterState.entries) >= editorRateMaxTrackedIPs {
+		for k, e := range editorLimiterState.entries {
+			if now.Sub(e.lastSeen) > editorRateIdlePurge {
+				delete(editorLimiterState.entries, k)
+			}
+		}
+		for len(editorLimiterState.entries) >= editorRateMaxTrackedIPs {
+			oldest := ""
+			var oldestSeen time.Time
+			for k, e := range editorLimiterState.entries {
+				if oldest == "" || e.lastSeen.Before(oldestSeen) {
+					oldest = k
+					oldestSeen = e.lastSeen
+				}
+			}
+			if oldest == "" {
+				break
+			}
+			delete(editorLimiterState.entries, oldest)
+		}
 	}
-	w.count++
-	return w.count <= max
-}
-
-// editorRateAllow reports whether the IP may issue another editor API request.
-// Failed logins are logged (if enabled) so external tools such as gerberos can ban offenders.
-func editorRateAllow(r *http.Request) bool {
-	return editorWindowAllow(editorLimiterState.requests, helper.GetRealIP(r), editorRateMax, editorRateWindow)
+	e, ok := editorLimiterState.entries[ip]
+	if !ok {
+		e = &editorRateEntry{limiter: rate.NewLimiter(editorRateLimit, editorRateBurst), lastSeen: now}
+		editorLimiterState.entries[ip] = e
+	}
+	e.lastSeen = now
+	return e.limiter.AllowN(now, 1)
 }
 
 func editorRateLimited(rw http.ResponseWriter) {
 	editorWriteJSON(rw, http.StatusTooManyRequests, editorJSONResponse{OK: false, Error: "too many requests"})
 }
+
+// editorSetmetaLock serializes setmeta requests: read → validate → atomic
+// write → reload must not interleave (concurrent requests would race on the
+// chmod dance of writeQuestionnaireJSONAtomic and on the questionnaire.json
+// content itself).
+var editorSetmetaLock sync.Mutex
 
 // editorRequireAuth verifies the editor password of the request.
 // On failure it logs (if enabled) and writes the error response; returns ("", false).
@@ -204,8 +235,10 @@ func editorRequireAuth(rw http.ResponseWriter, r *http.Request) (string, bool) {
 	return username, true
 }
 
-// editorCleanupTempDirs removes stale editor temp directories (left behind by
-// crashed requests) from the data folder. Called once at application start.
+// editorCleanupTempDirs removes stale editor leftovers from the data folder,
+// called once at application start: temp directories (".tmp-*", left behind
+// by crashed requests) and ".questionnaire.json.tmp" files (left behind by a
+// crash inside writeQuestionnaireJSONAtomic).
 func editorCleanupTempDirs() {
 	entries, err := os.ReadDir(config.DataFolder)
 	if err != nil {
@@ -214,13 +247,20 @@ func editorCleanupTempDirs() {
 	}
 	for i := range entries {
 		name := entries[i].Name()
-		if !entries[i].IsDir() || !strings.HasPrefix(name, ".tmp-") {
+		path := filepath.Join(config.DataFolder, name)
+		if !entries[i].IsDir() {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(config.DataFolder, name)); err != nil {
-			log.Printf("editor: can not remove stale temp dir %s: %s", name, err.Error())
-		} else {
-			log.Printf("editor: removed stale temp dir %s", name)
+		if strings.HasPrefix(name, ".tmp-") {
+			if err := os.RemoveAll(path); err != nil {
+				log.Printf("editor: can not remove stale temp dir %s: %s", name, err.Error())
+			} else {
+				log.Printf("editor: removed stale temp dir %s", name)
+			}
+			continue
+		}
+		if err := os.Remove(filepath.Join(path, ".questionnaire.json.tmp")); err == nil {
+			log.Printf("editor: removed stale temp file %s/.questionnaire.json.tmp", name)
 		}
 	}
 }
@@ -735,6 +775,8 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	editorSetmetaLock.Lock()
+	defer editorSetmetaLock.Unlock()
 	id := r.PostFormValue("id")
 	if !editorFilenameRegex.MatchString(id) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})

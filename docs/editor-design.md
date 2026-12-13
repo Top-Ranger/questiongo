@@ -159,6 +159,7 @@ House style: header/footer without logo, alternating grey `.flex-item` boxes (ma
 - Validation always via the production loader; invalid bundles never reach `DataFolder` permanently.
 - No secrets in URLs; passwords only in POST bodies.
 - After commit only `questionnaire.json` is writable, and every write to it goes through the whitelist + loader validation; all other files are read-only; the editor never re-opens committed surveys for editing.
+- Caveat: during a setmeta change the committed directory is briefly made owner-writable (`0755`) so the new `questionnaire.json` can be written to a temp file and atomically renamed into place; the directory is restored to `0555` immediately afterwards. setmeta requests are serialized by a mutex, so this window never overlaps another setmeta write.
 - Draft download from localStorage is client-side only, no auth, no server-side data.
 
 ## 13. Verification
