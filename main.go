@@ -143,6 +143,8 @@ func main() {
 	}
 	config = c
 
+	editorCleanupTempDirs()
+
 	err = translation.SetDefaultTranslation(config.Language)
 	if err != nil {
 		log.Panicf("main: Error setting default language '%s': %s", config.Language, err.Error())

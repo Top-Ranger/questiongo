@@ -29,7 +29,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing/fstest"
+	"time"
 
 	"github.com/Top-Ranger/questiongo/helper"
 	"github.com/Top-Ranger/questiongo/registry"
@@ -148,6 +150,42 @@ func editorVisible(username, key string) bool {
 	return owner != "" && owner == username
 }
 
+const editorRateWindow = time.Minute
+const editorRateMax = 60 // editor requests per IP per window (all editor API endpoints)
+
+type editorWindow struct {
+	start time.Time
+	count int
+}
+
+var editorLimiterState = struct {
+	sync.Mutex
+	requests map[string]*editorWindow
+}{requests: make(map[string]*editorWindow)}
+
+func editorWindowAllow(m map[string]*editorWindow, key string, max int, window time.Duration) bool {
+	now := time.Now()
+	editorLimiterState.Lock()
+	defer editorLimiterState.Unlock()
+	w, ok := m[key]
+	if !ok || now.Sub(w.start) >= window {
+		m[key] = &editorWindow{start: now, count: 1}
+		return true
+	}
+	w.count++
+	return w.count <= max
+}
+
+// editorRateAllow reports whether the IP may issue another editor API request.
+// Failed logins are logged (if enabled) so external tools such as gerberos can ban offenders.
+func editorRateAllow(r *http.Request) bool {
+	return editorWindowAllow(editorLimiterState.requests, helper.GetRealIP(r), editorRateMax, editorRateWindow)
+}
+
+func editorRateLimited(rw http.ResponseWriter) {
+	editorWriteJSON(rw, http.StatusTooManyRequests, editorJSONResponse{OK: false, Error: "too many requests"})
+}
+
 // editorRequireAuth verifies the editor password of the request.
 // On failure it logs (if enabled) and writes the error response; returns ("", false).
 func editorRequireAuth(rw http.ResponseWriter, r *http.Request) (string, bool) {
@@ -155,7 +193,7 @@ func editorRequireAuth(rw http.ResponseWriter, r *http.Request) (string, bool) {
 		editorDisabledResponse(rw)
 		return "", false
 	}
-	username, ok := verifyEditorPassword(r.FormValue("user"), r.FormValue("pw"))
+	username, ok := verifyEditorPassword(r.PostFormValue("user"), r.PostFormValue("pw"))
 	if !ok {
 		if config.LogFailedLogin {
 			log.Printf("Failed editor login from %s", helper.GetRealIP(r))
@@ -164,6 +202,27 @@ func editorRequireAuth(rw http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return username, true
+}
+
+// editorCleanupTempDirs removes stale editor temp directories (left behind by
+// crashed requests) from the data folder. Called once at application start.
+func editorCleanupTempDirs() {
+	entries, err := os.ReadDir(config.DataFolder)
+	if err != nil {
+		log.Printf("editor: can not scan data folder for stale temp dirs: %s", err.Error())
+		return
+	}
+	for i := range entries {
+		name := entries[i].Name()
+		if !entries[i].IsDir() || !strings.HasPrefix(name, ".tmp-") {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(config.DataFolder, name)); err != nil {
+			log.Printf("editor: can not remove stale temp dir %s: %s", name, err.Error())
+		} else {
+			log.Printf("editor: removed stale temp dir %s", name)
+		}
+	}
 }
 
 func editorHandle(rw http.ResponseWriter, r *http.Request) {
@@ -187,6 +246,10 @@ func editorQuestionTypesHandle(rw http.ResponseWriter, r *http.Request) {
 
 // editorCommittedHandle returns the committed survey keys visible to the authenticated user.
 func editorCommittedHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -218,6 +281,10 @@ func editorCommittedHandle(rw http.ResponseWriter, r *http.Request) {
 
 // editorLoadHandle returns the file bundle of a committed survey (for "Duplicate as new").
 func editorLoadHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -227,7 +294,7 @@ func editorLoadHandle(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := r.FormValue("id")
+	id := r.PostFormValue("id")
 	if !editorFilenameRegex.MatchString(id) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
 		return
@@ -238,7 +305,7 @@ func editorLoadHandle(rw http.ResponseWriter, r *http.Request) {
 	}
 	bundle, err := readBundleFromDir(filepath.Join(config.DataFolder, id))
 	if err != nil {
-		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: err.Error()})
+		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
 		return
 	}
 	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true, Bundle: bundle})
@@ -300,6 +367,10 @@ func validateBundle(files map[string]string, key string) error {
 
 // editorValidateHandle validates a bundle (JSON body) without writing anything permanent.
 func editorValidateHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -322,6 +393,10 @@ func editorValidateHandle(rw http.ResponseWriter, r *http.Request) {
 // editorUploadHandle accepts a zip upload, validates it with the production loader,
 // and returns the bundle as JSON so the client can load it as a draft.
 func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -346,7 +421,7 @@ func editorUploadHandle(rw http.ResponseWriter, r *http.Request) {
 	}
 	// "ignoreowner" defaults to true when absent (easy transfers); only an
 	// explicit "false" makes dotfiles in the zip an error.
-	ignoreDotfiles := r.FormValue("ignoreowner") != "false"
+	ignoreDotfiles := r.PostFormValue("ignoreowner") != "false"
 	files, err := extractZip(data, ignoreDotfiles)
 	if err != nil {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Errors: []string{err.Error()}})
@@ -451,6 +526,13 @@ func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
 		if int64(len(content)) > editorMaxZipSize {
 			return nil, fmt.Errorf("zip entry too large: %q", name)
 		}
+		// The size check above must not trust the declared UncompressedSize64
+		// header (it can understate the real size); count the actual bytes read.
+		total -= int64(f.UncompressedSize64)
+		total += int64(len(content))
+		if total > editorMaxZipSize {
+			return nil, fmt.Errorf("zip too large (uncompressed > %d bytes)", editorMaxZipSize)
+		}
 		files[name] = string(content)
 	}
 	if _, ok := files["questionnaire.json"]; !ok {
@@ -462,6 +544,10 @@ func extractZip(data []byte, ignoreDotfiles bool) (map[string]string, error) {
 // editorDownloadHandle sends a committed survey as zip (requires editor password;
 // the bundle contains the results password hash).
 func editorDownloadHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -471,7 +557,7 @@ func editorDownloadHandle(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := r.FormValue("id")
+	id := r.PostFormValue("id")
 	if !editorFilenameRegex.MatchString(id) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
 		return
@@ -513,6 +599,10 @@ func editorDownloadHandle(rw http.ResponseWriter, r *http.Request) {
 // editorCommitHandle commits a new survey: verify auth, write to temp dir, validate with
 // the production loader, atomically move into place, lock down permissions, reload.
 func editorCommitHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -632,6 +722,10 @@ func editorCommitHandle(rw http.ResponseWriter, r *http.Request) {
 // editorSetmetaHandle changes whitelisted metadata fields of a committed survey.
 // The resulting questionnaire.json is validated with the production loader before writing.
 func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
+	if !editorRateAllow(r) {
+		editorRateLimited(rw)
+		return
+	}
 	if r.Method != http.MethodPost {
 		rw.Header().Set("Allow", http.MethodPost)
 		rw.WriteHeader(http.StatusMethodNotAllowed)
@@ -641,7 +735,7 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := r.FormValue("id")
+	id := r.PostFormValue("id")
 	if !editorFilenameRegex.MatchString(id) {
 		editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "invalid id"})
 		return
@@ -664,7 +758,7 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	changed := false
-	if v := r.FormValue("open"); v != "" {
+	if v := r.PostFormValue("open"); v != "" {
 		if !editorSetmetaWhitelist["Open"] {
 			editorWriteJSON(rw, http.StatusBadRequest, editorJSONResponse{OK: false, Error: "field not allowed"})
 			return
@@ -677,7 +771,7 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	for _, field := range []string{"Password", "PasswordMethod", "Contact"} {
-		v := r.FormValue(field)
+		v := r.PostFormValue(field)
 		if v == "" {
 			continue
 		}
@@ -715,7 +809,7 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "questionnaire.json"), newJSON, 0644); err != nil {
+	if err := writeQuestionnaireJSONAtomic(dir, newJSON); err != nil {
 		editorWriteJSON(rw, http.StatusInternalServerError, editorJSONResponse{OK: false, Error: "internal error"})
 		return
 	}
@@ -724,6 +818,28 @@ func editorSetmetaHandle(rw http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("editor: metadata updated for %s (owner %q) from %s", id, username, helper.GetRealIP(r))
 	editorWriteJSON(rw, http.StatusOK, editorJSONResponse{OK: true})
+}
+
+// writeQuestionnaireJSONAtomic replaces questionnaire.json in dir via a
+// temporary file and rename, so a crash can not leave a half-written file.
+// The committed directory is 0555; it is made writable for the rename and
+// restored afterwards.
+func writeQuestionnaireJSONAtomic(dir string, content []byte) error {
+	tmp := filepath.Join(dir, ".questionnaire.json.tmp")
+	final := filepath.Join(dir, "questionnaire.json")
+	if err := os.Chmod(dir, 0755); err != nil {
+		return err
+	}
+	defer os.Chmod(dir, 0555)
+	if err := os.WriteFile(tmp, content, 0644); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Chmod(final, 0644)
 }
 
 // copyDir recursively copies a directory (used to validate setmeta changes on a copy).

@@ -17,6 +17,7 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/binary"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -488,3 +490,95 @@ func contains(s []string, v string) bool {
 }
 
 var _ = io.Discard
+
+func TestExtractZipRejectsLyingSizeHeaders(t *testing.T) {
+	setupEditorTest(t)
+
+	// Build a zip on a seekable file so sizes are written into the local
+	// headers (no data descriptors), then patch the uncompressed-size fields
+	// in both local and central directory headers to understate the real
+	// decompressed size. The total cap must use the actual bytes read.
+	tmp, err := os.CreateTemp(t.TempDir(), "zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmp.Close()
+	zw := zip.NewWriter(tmp)
+	big := bytes.Repeat([]byte("A"), 15<<20) // 15 MiB each, under the per-entry cap
+	for _, name := range []string{"questionnaire.json", "big1", "big2"} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(big); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tmp.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Patch uncompressed-size fields structurally: walk the central directory
+	// via the EOCD record and patch both central entries and their local headers.
+	eocd := bytes.LastIndex(data, []byte("PK\x05\x06"))
+	if eocd < 0 {
+		t.Fatal("EOCD not found")
+	}
+	entryCount := int(binary.LittleEndian.Uint16(data[eocd+10 : eocd+12]))
+	cdOffset := int(binary.LittleEndian.Uint32(data[eocd+16 : eocd+20]))
+	patch := func(offset int) {
+		binary.LittleEndian.PutUint32(data[offset:offset+4], 1)
+	}
+	for i, off := 0, cdOffset; i < entryCount; i++ {
+		if !bytes.HasPrefix(data[off:], []byte("PK\x01\x02")) {
+			t.Fatalf("bad central entry at %d", off)
+		}
+		patch(off + 24) // central: uncompressed size
+		localOff := int(binary.LittleEndian.Uint32(data[off+42 : off+46]))
+		if !bytes.HasPrefix(data[localOff:], []byte("PK\x03\x04")) {
+			t.Fatalf("bad local header at %d", localOff)
+		}
+		patch(localOff + 22) // local: uncompressed size
+		off += 46 + int(binary.LittleEndian.Uint16(data[off+28:off+30])) + int(binary.LittleEndian.Uint16(data[off+30:off+32])) + int(binary.LittleEndian.Uint16(data[off+32:off+34]))
+	}
+
+	_, err = extractZip(data, true)
+	if err == nil {
+		t.Fatal("expected zip with understated size headers to be rejected")
+	}
+	if !strings.Contains(err.Error(), "zip too large") && !strings.Contains(err.Error(), "not a valid zip file") {
+		t.Fatalf("expected total size or zip format error, got: %s", err)
+	}
+}
+
+func TestExtractZipTotalSizeCap(t *testing.T) {
+	buf := new(bytes.Buffer)
+	zw := zip.NewWriter(buf)
+	chunk := bytes.Repeat([]byte("B"), 1<<20)
+	for i := 0; i < 30; i++ { // 30 MiB total, each entry well under the per-entry cap
+		w, err := zw.Create("file" + strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := extractZip(buf.Bytes(), true)
+	if err == nil {
+		t.Fatal("expected zip exceeding the total size cap to be rejected")
+	}
+	if !strings.Contains(err.Error(), "zip too large") {
+		t.Fatalf("expected total size error, got: %s", err)
+	}
+}
