@@ -48,11 +48,11 @@ func init() {
 			{Name: "Text", Label: "Text", Type: "textarea", Required: true},
 			{Name: "NameRequired", Label: "Name required", Type: "bool"},
 			{Name: "DisallowVotesInPast", Label: "Disallow votes in the past", Type: "bool"},
-			{Name: "FirstDate", Label: "First date", Type: "text"},
-			{Name: "LastDate", Label: "Last date", Type: "text"},
-			{Name: "Days", Label: "Allowed weekdays", Type: "stringlist"},
-			{Name: "Time", Label: "Times", Type: "stringlist"},
-			{Name: "ExceptDays", Label: "Excepted dates", Type: "stringlist"},
+			{Name: "FirstDate", Label: "First date", Type: "date", Required: true},
+			{Name: "LastDate", Label: "Last date", Type: "date", Required: true},
+			{Name: "Days", Label: "Allowed weekdays", Type: "weekdaylist", Required: true},
+			{Name: "Time", Label: "Times (HH:MM or notime)", Type: "timelist", Required: true},
+			{Name: "ExceptDays", Label: "Excepted dates", Type: "datelist"},
 		},
 	})
 	if err != nil {

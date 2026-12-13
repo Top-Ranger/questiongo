@@ -1,0 +1,25 @@
+.req::after {
+    content: " *";
+    color: #b00020;
+    font-weight: bold;
+}
+
+input.invalid, textarea.invalid, select.invalid {
+    border: 2px solid #b00020;
+    background-color: #ffe6e6;
+}
+
+#action-status.error, #draft-status.error, #access-status.error {
+    color: #b00020;
+    font-weight: bold;
+}
+
+#action-status.ok, #draft-status.ok, #access-status.ok {
+    color: #1e7e34;
+    font-weight: bold;
+}
+
+#validation-errors {
+    color: #b00020;
+    white-space: pre-wrap;
+}
