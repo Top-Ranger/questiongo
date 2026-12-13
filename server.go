@@ -222,7 +222,7 @@ func initialiseServer() error {
 
 	// Questionnaires
 	questionnairesLock.Lock()
-	questionnaires, err = LoadAllQuestionnaires(config.DataFolder)
+	questionnaires, err = LoadAllQuestionnaires(os.DirFS(config.DataFolder), ".")
 	questionnairesLock.Unlock()
 	if err != nil {
 		return err
@@ -627,7 +627,7 @@ func reloadHandle(rw http.ResponseWriter, r *http.Request) {
 
 // reloadQuestionnaires reloads all questionnaires from the data folder and swaps them in.
 func reloadQuestionnaires() error {
-	q, err := LoadAllQuestionnaires(config.DataFolder)
+	q, err := LoadAllQuestionnaires(os.DirFS(config.DataFolder), ".")
 	if err != nil {
 		return err
 	}
